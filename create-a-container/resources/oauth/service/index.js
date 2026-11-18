@@ -5,6 +5,7 @@
  */
 
 module.exports = {
+  ...require('./access-tokens'),
   ...require('./consent'),
   ...require('./metadata'),
   ...require('./sweep'),
