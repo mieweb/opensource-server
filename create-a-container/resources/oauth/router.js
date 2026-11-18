@@ -44,8 +44,8 @@ function createOAuthRouters({ cookieKeys }) {
   providerRouter.use('/interaction', (req, res, next) => next('router'));
   providerRouter.get('/authorize', ctrl.normalizeScope);
   providerRouter.post('/authorize', ...body, ctrl.normalizeScope);
-  providerRouter.post(['/token', '/revoke'], tokenLimit);
-  providerRouter.post('/token', ctrl.sweepSometimes);
+  providerRouter.post(['/token', '/revoke'], tokenLimit, ...body, ctrl.hashClientSecret);
+  providerRouter.post('/token', ctrl.defaultScope, ctrl.sweepSometimes);
   providerRouter.use(ctrl.oauthErrorHandler);
   providerRouter.use(ctrl.provider);
 

@@ -61,7 +61,8 @@ describe('OAuth authorization server', () => {
       });
       expect(res.body.grant_types_supported).toEqual(expect.arrayContaining(['authorization_code', 'refresh_token']));
       expect(res.body.grant_types_supported).not.toContain('implicit');
-      expect(res.body.token_endpoint_auth_methods_supported).toEqual(['none']);
+      // none for metadata-document clients; secrets for owned clients.
+      expect(res.body.token_endpoint_auth_methods_supported).toEqual(['none', 'client_secret_basic', 'client_secret_post']);
       // Only full_access: openid isn't advertised until OpenID Connect is implemented.
       expect(res.body.scopes_supported).toEqual(['full_access']);
     });

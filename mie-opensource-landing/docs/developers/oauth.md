@@ -10,8 +10,8 @@ Follows the [MCP authorization spec 2026-07-28](https://modelcontextprotocol.io/
 | `GET /.well-known/oauth-authorization-server` | provider, re-served at the origin root (`/.well-known/openid-configuration` is a 404: not an OpenID provider yet) |
 | `GET /oauth/authorize` | missing scope defaulted (see below), then provider (code + PKCE S256) |
 | `GET/POST /oauth/interaction/:uid` | manager: sign-in check and consent page |
-| `POST /oauth/token` | provider (`authorization_code`, rotating `refresh_token`); triggers the hourly sweep |
-| `POST /oauth/revoke` | provider (RFC 7009) |
+| `POST /oauth/token` | client-secret hashing, then provider (`authorization_code`, rotating `refresh_token`, `client_credentials` for owned clients); triggers the hourly sweep |
+| `POST /oauth/revoke` | client-secret hashing, then provider (RFC 7009) |
 
 ```mermaid
 sequenceDiagram
@@ -52,6 +52,10 @@ In `create-a-container/resources/oauth/`, plus pages in `create-a-container/view
 | `service/policy.js` | Scopes and their consent descriptions, TTLs, redirect URI policy, `resource` check |
 | `service/consent.js` | Client, scope and redirect display info; creating the grant on approval |
 | `service/metadata.js` | Protected resource metadata |
+| `service/access-tokens.js` | Bearer validation for `apiAuth` and the `/mcp` gate |
+| `service/grants.js` | List and revoke grants ("Authorized apps", `resources/oauth-grants`) |
+| `service/owned-clients.js` | Client-credentials clients owned by a user (`resources/oauth-clients`) |
+| `service/client-auth.js` | Hash presented client secrets (owned clients) before the provider compares them |
 | `service/sweep.js` | Removes expired records and dead grants |
 
 ## Decisions
@@ -62,13 +66,15 @@ In `create-a-container/resources/oauth/`, plus pages in `create-a-container/view
 - **Issuer per origin.** A Provider's issuer is fixed at construction, but the manager derives its public origin from each request (`trust proxy`). Providers are cached per origin (LRU of 16, since Host headers are client-controlled); they share one database.
 - **Middleware placement.** `/.well-known/*` and the provider at `/oauth` are mounted before the body parsers, session and `csrfGuard` (clients have neither a session nor a Bearer token). `/oauth/interaction` is mounted after them; the consent POST is CSRF-protected.
 - **One scope, `full_access`** (GitHub-style name). Tokens carry the user's full permissions, like API keys. Admin status is derived from group membership on every request. A request without `scope` gets `full_access`, the documented default (RFC 6749 §3.3; MCP clients may omit it). `offline_access` is accepted and ignored (refresh tokens are issued by grant type). A request naming any other scope we don't grant (`openid`, a future `containers:read`…) fails closed with `invalid_scope`, sent to the client's redirect URI before sign-in or consent: a client asking for something else never gets full access instead. `openid` is hidden: `oidc-provider` always has it, so `hideOpenId` (`provider.js`) drops it from discovery and `/.well-known/openid-configuration` is a 404. OpenID Connect (ID tokens, persistent signing keys, scope enforcement) and finer scopes are a follow-up; adding them removes the hiding.
-- **Secrets at rest.** Token-like records are keyed by SHA-256 of the token, and the copy of the token inside the payload (`jti`) is hashed too.
+- **Secrets at rest.** Token-like records are keyed by SHA-256 of the token, and the copy of the token inside the payload (`jti`) is hashed too. Owned clients' secrets are stored as `sha256:<hex>`; `service/client-auth.js` hashes the presented secret before the provider compares it.
 - **Audience = manager origin.** The MCP server (`manager-control-program`) forwards the caller's token to `/api/v1` on the same manager (`ForwardAuthorizationHeader`). Both are served by the same origin and trust the same authorization server, so one audience covers `/mcp` and `/api/v1`. This is not the token passthrough the MCP spec forbids: the token never goes to a service with a different authorization server.
 - **No dynamic client registration (RFC 7591), on purpose.** Third-party clients identify themselves only with Client ID Metadata Documents: the `client_id` is an https URL whose document the provider fetches. Reasons:
   - The [MCP authorization spec 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration) deprecates dynamic client registration ([PR #2858](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2858)): "New implementations should use Client ID Metadata Documents instead." It ranks clients' options as pre-registration, then metadata documents, then dynamic registration only as a fallback. (RFC 7591 itself is not deprecated by the IETF; this is MCP's deprecation.)
   - RFC 7591 §5: registered metadata is self-asserted, so a registered client's name proves nothing. A metadata document ties the name to the domain that serves it, which the consent page shows.
   - Open registration needs its own guardrails (rate limits, a policy check, sweeping unused clients) that would become dead code as clients move to metadata documents.
+  - Clients that can't publish a document are pre-registered: owned clients a user creates on the API keys page (below).
   - Don't add an `/oauth/register` endpoint back; the rule is in `.github/copilot-instructions.md`.
-- **Guardrails.** Per-IP rate limits on token and revocation; our redirect URI policy (https, loopback http on any port, private-use schemes like `vscode://`) applied to every metadata document (`allowClient`); public clients only (`none`, PKCE S256 required); no implicit flow; a consent page on every authorization; rotating refresh tokens; revoking any token revokes the grant's tokens.
+- **Guardrails.** Per-IP rate limits on token and revocation; our redirect URI policy (https, loopback http on any port, private-use schemes like `vscode://`) and grant types (`authorization_code`, `refresh_token`) applied to every metadata document (`allowClient`); metadata-document clients are public (`none`, PKCE S256 required); no implicit flow; a consent page on every authorization; rotating refresh tokens; revoking any token revokes the grant's tokens.
 - **Consent page.** "**{client name}** wants access to your account on **{manager host}**" (the two names bold in the primary color), the client ID (its metadata document URL, whose host is what's verified; CIMD draft-03 §10.6), the requested access (one item per scope, with a description from `SCOPE_DESCRIPTIONS`), and, under the buttons, the redirect host, labeled "an app on this computer" for a loopback redirect (MCP: servers MUST show the redirect host and SHOULD warn about localhost-only redirect URIs). No logo: CIMD draft-03 §10.9 requires the server to fetch, verify and serve `logo_uri` itself. The pages use the SPA's look (`@mieweb/ui` BlueHive tokens, the auth layout's brand row), inline.
+- **Client credentials act as the client's owner.** A user creates a confidential client on the API keys page (issue #518); its tokens act as that user, bounded by the user's permissions, like an API key. The owner lives in the row's `accountId` column, written only by the manager. No service accounts: they'd need their own permission model. Metadata-document clients can't use the grant: they can't hold a secret (`metadataDocumentAllowed`).
 - **Pages are EJS views** (`views/oauth/*.ejs` in `page.ejs`, rendered by `views.js`), like `routers/unsubscribe.js`.

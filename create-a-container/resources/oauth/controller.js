@@ -4,6 +4,7 @@
  * this controller adds what's specific to the manager:
  *
  *   - a missing scope defaulted, and scopes we don't grant refused (policy.js);
+ *   - hashed client secrets at /oauth/token and /oauth/revoke (owned clients);
  *   - the interaction (sign-in check + consent page) at /oauth/interaction,
  *     which ties the provider to the manager's own session;
  *   - discovery at the origin root, where MCP clients look for it;
@@ -88,6 +89,18 @@ function createController(getProvider) {
     return next();
   }
 
+  /** Owned clients' secrets are stored hashed (service/client-auth.js). */
+  function hashClientSecret(req, res, next) {
+    const { authorization, body } = svc.normalizeClientAuth({
+      authorization: req.headers.authorization,
+      body: req.body || {},
+    });
+    if (authorization) req.headers.authorization = authorization;
+    else delete req.headers.authorization;
+    req.body = body;
+    return next();
+  }
+
   /**
    * /oauth/authorize: a request without `scope` gets the default
    * (policy.scopeOrDefault). Unsupported scopes are refused later, in the
@@ -104,6 +117,12 @@ function createController(getProvider) {
     } else if (req.body && typeof req.body === 'object') {
       req.body.scope = svc.policy.scopeOrDefault(req.body.scope);
     }
+    return next();
+  }
+
+  /** client_credentials without `scope` gets the only scope there is (else the token has none). */
+  function defaultScope(req, res, next) {
+    if (req.body?.grant_type === 'client_credentials' && !req.body.scope) req.body.scope = svc.policy.SCOPE;
     return next();
   }
 
@@ -206,7 +225,9 @@ function createController(getProvider) {
     protectedResource,
     rootDiscovery,
     sweepSometimes,
+    hashClientSecret,
     normalizeScope,
+    defaultScope,
     interactionGet,
     interactionPost,
     rateLimited,
