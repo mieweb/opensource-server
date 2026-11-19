@@ -1,0 +1,18 @@
+<h1>Authorize <%= client.clientName %></h1>
+<p>Signed in as <strong><%= user %></strong>.</p>
+<p><strong><%= client.clientName %></strong> is asking to act as you on this manager,
+with the same access you have (containers, sites, API).</p>
+<% if (client.registrationType === 'metadata_document') { %>
+<p class="note">Identified by <code><%= new URL(client.clientId).host %></code>.</p>
+<% } else { %>
+<p class="note">The application named itself; this name is not verified.</p>
+<% } %>
+<p>After you approve, you'll be sent back to <code><%= redirect %></code>.</p>
+<p>Only continue if you just tried to connect this application. You can revoke access later.</p>
+<form method="post" action="/oauth/interaction/<%= uid %>">
+  <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+  <div class="actions">
+    <button class="primary" type="submit" name="decision" value="approve" aria-label="Approve access for <%= client.clientName %>">Approve</button>
+    <button type="submit" name="decision" value="deny" aria-label="Deny access">Deny</button>
+  </div>
+</form>
