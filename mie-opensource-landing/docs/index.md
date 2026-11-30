@@ -24,6 +24,16 @@ GitHub Actions CI/CD.
 
     [:octicons-arrow-right-24: Get started](users/getting-started.md)
 
+-   :material-console:{ .lg .middle } **Deploy with an agent**
+
+    ---
+
+    Give your agent this homepage and the application repository. The deployment skill explains how to connect to the [configured Manager]({{ manager_url }}) through MCP, publish a protected port, and update or debug the application.
+
+    [:octicons-arrow-right-24: Read the deployment skill](skills/mieweb-os/SKILL.md)
+
+    <a href="skills/mieweb-os.zip" download>Download the installable skill</a>
+
 -   :material-server-network:{ .lg .middle } **Admins**
 
     ---

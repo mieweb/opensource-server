@@ -1,0 +1,4 @@
+interface:
+  display_name: "MIE OpenSource Cluster"
+  short_description: "Deploy and maintain apps on MIE OpenSource clusters"
+  default_prompt: "Use $mieweb-os to inspect this cluster and deploy or maintain my application."

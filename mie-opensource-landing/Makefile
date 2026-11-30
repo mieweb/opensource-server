@@ -8,7 +8,7 @@ SITE_DEST := $(DESTDIR)$(PREFIX)/mie-opensource-landing/site
 
 STAGE := $(CURDIR)/.pkg/buildroot
 
-.PHONY: help deps build dev test install deb rpm apk package clean
+.PHONY: help deps skill-archive build dev test install deb rpm apk package clean
 
 help:
 	@echo "mie-opensource-landing — builds the opensource-docs package."
@@ -30,10 +30,16 @@ help:
 deps:
 	uv sync --frozen
 
-build: deps
-	uv run --frozen zensical build
+skill-archive: deps
+	cd docs/skills && uv run --frozen python -m zipfile -c mieweb-os.zip mieweb-os
 
-dev: deps
+build: skill-archive
+	# Environment-dependent Manager links must be rendered for this installation.
+	uv run --frozen zensical build --clean
+	# Serve the installable Markdown and its relative resources alongside the rendered guide.
+	cp -R docs/skills/mieweb-os site/skills/
+
+dev: skill-archive
 	uv run zensical serve
 
 # No test suite; the site is validated by `build` (zensical build fails on
@@ -60,5 +66,5 @@ apk:
 	$(MAKE) package PACKAGER=apk
 
 clean:
-	rm -rf $(STAGE) site .venv
+	rm -rf $(STAGE) site .venv docs/skills/mieweb-os.zip
 	rm -f *.deb *.rpm *.apk
