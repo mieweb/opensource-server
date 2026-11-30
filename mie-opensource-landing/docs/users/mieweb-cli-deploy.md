@@ -108,6 +108,10 @@ API key never pass through the browser. The request expires after five minutes;
 unredeemed, denied, or cancelled requests create no key. Ctrl-C stops waiting
 and attempts to cancel the request. Manager keeps approved requests available
 until redemption or expiry, so a brief connection failure does not lose approval.
+If the CLI cannot save a newly issued key, it attempts to cancel the request
+and revoke that key. Cancellation after redemption revokes the issued key while
+Manager retains the request; the CLI stops cancellation cleanup after a
+successful save.
 
 The key is stored in `~/.mieweb/os.json` (mode `0600`), keyed by instance, so you
 can stay logged in to several instances at once. `mieweb logout --target mieweb`

@@ -28,6 +28,10 @@ expire after five minutes and create no key until redeemed by the CLI. The
 Manager must support the device login endpoints; update an older Manager or
 use `MIEWEB_OS_TOKEN` with an API key created in the Manager UI.
 
+Device cancellation is for failed or interrupted login attempts. While Manager
+retains the request, cancelling after redemption revokes the issued API key;
+clients must stop cancellation cleanup once the credential is successfully saved.
+
 ## Development
 
 Node ≥ 22.18 runs the TypeScript sources directly (type stripping), so there's

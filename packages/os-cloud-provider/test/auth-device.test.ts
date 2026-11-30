@@ -276,3 +276,77 @@ test('start rate limits provide retry guidance without opening a browser', async
   await assert.rejects(p.login!(context().ctx), /Try again in 20 seconds/);
   assert.deepEqual(fast.opened, []);
 });
+
+test('a saved login succeeds after its sign-in deadline while stalled old-key cleanup aborts separately', async () => {
+  const first = fastLogin();
+  await provider({ login: first.hooks }).login!(context().ctx);
+  fake.nextKey = { key: 'replacement-key', id: 'replacement-id', user: 'alice' };
+  let release!: () => void;
+  fake.revokeGate = new Promise((resolve) => { release = resolve; });
+  const h = context();
+  let time = 0;
+  let browserDone = Promise.resolve();
+  let deleteStarted = 0;
+  let deleteSignal: AbortSignal | undefined;
+  let savedBeforeDelete = false;
+  const p = provider({ login: {
+    timeoutMs: 1000,
+    revokeTimeoutMs: 600,
+    now: () => time,
+    sleep: async () => { await browserDone; },
+    openBrowser: (url) => { browserDone = browser(url); },
+  }, fetch: async (input, init) => {
+    const req = new Request(input, init);
+    const response = req.method === 'DELETE' ? undefined : await fetch(req, init);
+    if (req.method === 'POST' && new URL(req.url).pathname.endsWith('/cli/device')) {
+      // Leave 300 ms in the sign-in budget once the request is issued. This
+      // budget must stop governing the login as soon as the key is saved.
+      time = 700;
+    }
+    if (req.method === 'DELETE') {
+      const stored = JSON.parse(await readFile(join(dir, 'credentials.json'), 'utf8'));
+      savedBeforeDelete = stored.instances[fake.url].token === 'replacement-key';
+      deleteSignal = init?.signal ?? undefined;
+      deleteStarted = Date.now();
+      return fetch(req, init);
+    }
+    return response!;
+  } });
+  try {
+    await p.login!(h.ctx);
+    assert.equal(savedBeforeDelete, true);
+    assert.equal(deleteSignal?.aborted, true, 'stalled DELETE was aborted by its cleanup budget');
+    assert.ok(Date.now() - deleteStarted >= 500, 'cleanup continued past the former sign-in budget');
+    assert.ok(Date.now() - deleteStarted < 2000, 'cleanup remains bounded');
+    assert.equal(fake.tokens.has('minted-key'), true, 'old key remains for manual deletion');
+    assert.equal(fake.tokens.has('replacement-key'), true);
+    const stored = JSON.parse(await readFile(join(dir, 'credentials.json'), 'utf8'));
+    assert.equal(stored.instances[fake.url].token, 'replacement-key');
+    assert.ok(h.logs.some((line) => line.includes('Could not revoke API key key-2') && line.includes('delete it under API Keys')));
+    assert.ok(h.logs.some((line) => line.includes('Logged in to')));
+    assert.ok(!fake.requests.some((request) => request.path === '/auth/cli/device/cancel'));
+  } finally { release(); }
+});
+
+test('legacy CSRF rejection gives upgrade guidance without misclassifying other errors', async () => {
+  for (const { status, code, expected } of [
+    { status: 403, code: 'csrf_invalid', expected: /Upgrade the Manager.*MIEWEB_OS_TOKEN/ },
+    { status: 403, code: 'forbidden', expected: /^The Manager could not start device sign-in\.$/ },
+    { status: 400, code: 'csrf_invalid', expected: /^The Manager could not start device sign-in\.$/ },
+  ]) {
+    const fast = fastLogin();
+    const p = provider({ login: fast.hooks, fetch: async (input, init) => {
+      const req = new Request(input, init);
+      if (req.method === 'POST' && new URL(req.url).pathname.endsWith('/cli/device')) {
+        return Response.json({ error: { code, message: 'Request blocked before routing' } }, { status });
+      }
+      return fetch(req, init);
+    } });
+    await assert.rejects(p.login!(context().ctx), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, expected);
+      return true;
+    });
+    assert.deepEqual(fast.opened, []);
+  }
+});

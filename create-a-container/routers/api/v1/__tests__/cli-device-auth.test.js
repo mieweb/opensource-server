@@ -102,15 +102,20 @@ describe('device authorization start and browser confirmation', () => {
     expect(device.verification_uri_complete).not.toContain('/callback');
   });
 
-  test('derives verification URLs from the HTTPS Manager origin and mounted base path', async () => {
-    const express = require('express');
-    const prefixed = express();
-    prefixed.use('/manager', app);
-    const res = await request(prefixed).post(`/manager${BASE}`)
-      .set(...remote).set('Host', 'manager.example.test').set('X-Forwarded-Proto', 'https').send({});
-    expect(res.status).toBe(200);
-    expect(res.body.data.verification_uri).toBe(`https://manager.example.test/manager${BASE}`);
-  });
+  test.each(['manager.example.test', 'manager.example.test:8443'])(
+    'derives verification URLs from HTTPS authority %s and mounted base path', async (authority) => {
+      const express = require('express');
+      const prefixed = express();
+      prefixed.use('/manager', app);
+      const res = await request(prefixed).post(`/manager${BASE}`)
+        .set(...remote).set('Host', authority).set('X-Forwarded-Proto', 'https').send({});
+      expect(res.status).toBe(200);
+      expect(res.body.data.verification_uri).toBe(`https://${authority}/manager${BASE}`);
+      const complete = new URL(res.body.data.verification_uri_complete);
+      expect(complete.origin).toBe(`https://${authority}`);
+      expect(complete.pathname).toBe(`/manager${BASE}`);
+      expect(complete.searchParams.get('user_code')).toBe(res.body.data.user_code);
+    });
 
   test('normalizes the browser user code and preserves only validated parameters through sign-in', async () => {
     const device = await start();

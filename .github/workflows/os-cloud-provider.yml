@@ -14,6 +14,8 @@ on:
       - 'create-a-container/routers/api/v1/cli*auth*.js'
       - 'create-a-container/routers/api/v1/__tests__/cli*auth*.test.js'
       - 'create-a-container/package*.json'
+      - 'agent/templates/nginx.conf.ejs'
+      - 'agent/test/nginx-template.test.js'
       - '.github/workflows/os-cloud-provider.yml'
   pull_request:
     paths:
@@ -23,6 +25,8 @@ on:
       - 'create-a-container/routers/api/v1/cli*auth*.js'
       - 'create-a-container/routers/api/v1/__tests__/cli*auth*.test.js'
       - 'create-a-container/package*.json'
+      - 'agent/templates/nginx.conf.ejs'
+      - 'agent/test/nginx-template.test.js'
       - '.github/workflows/os-cloud-provider.yml'
 
 permissions:
@@ -57,3 +61,5 @@ jobs:
       - run: npm ci --prefix ../../create-a-container
       - run: npm test --prefix ../../create-a-container -- --runInBand --testPathPatterns='cli-(device-)?auth\.test\.js$'
       - run: pnpm test:auth-integration
+      - run: npm ci --prefix ../../agent
+      - run: node --test ../../agent/test/nginx-template.test.js

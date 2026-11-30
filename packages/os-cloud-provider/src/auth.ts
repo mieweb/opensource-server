@@ -49,6 +49,8 @@ export interface LoginHooks {
   openBrowser?: (url: string) => void;
   /** Give up waiting after this long, including network requests (default 5 min). */
   timeoutMs?: number;
+  /** Separate budget for replacing a previous key after login succeeds (default 5 sec). */
+  revokeTimeoutMs?: number;
   /** Clock and abortable delay injection for tests; production uses real time. */
   now?: () => number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -156,7 +158,9 @@ export async function login(ctx: DeployContext, deps: ProviderDeps, hooks: Login
   const now = hooks.now ?? Date.now;
   const sleep = hooks.sleep ?? ((ms, signal) => delay(ms, undefined, { signal }));
   const timeoutMs = hooks.timeoutMs ?? 5 * 60 * 1000;
+  const revokeTimeoutMs = hooks.revokeTimeoutMs ?? 5_000;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) throw new Error('Invalid sign-in timeout.');
+  if (!Number.isFinite(revokeTimeoutMs) || revokeTimeoutMs <= 0 || revokeTimeoutMs > 2_147_483_647) throw new Error('Invalid key cleanup timeout.');
   const timedOut = new Error('Timed out waiting for browser sign-in; run `mieweb login` again.');
   const deadlineController = new AbortController();
   const signal = AbortSignal.any([ctx.signal, deadlineController.signal]);
@@ -176,7 +180,8 @@ export async function login(ctx: DeployContext, deps: ProviderDeps, hooks: Login
     check();
     const started = await deviceRequest(instanceUrl, deps, signal,
       (api) => api.POST('/auth/cli/device', { body: { client: clientLabel() } }));
-    if ([404, 405, 501].includes(started.response.status)) {
+    if ([404, 405, 501].includes(started.response.status) ||
+        (started.response.status === 403 && errorCode(started) === 'csrf_invalid')) {
       throw new Error('This Manager does not support device sign-in. Upgrade the Manager, or set MIEWEB_OS_TOKEN to a Manager API key.');
     }
     if (started.response.status === 429) {
@@ -248,7 +253,13 @@ export async function login(ctx: DeployContext, deps: ProviderDeps, hooks: Login
     // Keep the existing per-Manager cache and replacement-key revocation.
     const previous = await writeCredential(deps.env, instanceUrl, credential);
     saved = true;
-    if (previous && previous.apiKeyId !== credential.apiKeyId) await revoke(instanceUrl, previous, { ...ctx, signal }, deps, logger);
+    clearTimeout(timer);
+    if (previous && previous.apiKeyId !== credential.apiKeyId) {
+      // Sign-in is complete. Old-key cleanup has a separate budget and cannot
+      // turn a saved, usable login into a reported authentication failure.
+      const cleanupSignal = AbortSignal.any([ctx.signal, AbortSignal.timeout(revokeTimeoutMs)]);
+      await revoke(instanceUrl, previous, { ...ctx, signal: cleanupSignal }, deps, logger, { abortIsWarning: true });
+    }
     logger.info(`Logged in to ${instanceUrl} as ${credential.user}`);
   } catch (err) {
     if (signal.aborted) throw signal.reason;
@@ -266,15 +277,16 @@ async function revoke(
   ctx: DeployContext,
   deps: ProviderDeps,
   logger: DeployLogger,
+  options: { abortIsWarning?: boolean } = {},
 ): Promise<void> {
   try {
     await clientFor(ctx, deps, instanceUrl, key.token).call((api) =>
       api.DELETE('/apikeys/{id}', { params: { path: { id: key.apiKeyId } } }),
     );
   } catch (err) {
-    ctx.signal.throwIfAborted();
+    if (!options.abortIsWarning) ctx.signal.throwIfAborted();
     // Already deleted, or no longer valid: nothing left to revoke.
-    if ((err as Error).name === 'AuthError' || (err as { status?: number }).status === 404) return;
+    if (!ctx.signal.aborted && ((err as Error).name === 'AuthError' || (err as { status?: number }).status === 404)) return;
     logger.warn(`Could not revoke API key ${key.apiKeyId} on ${instanceUrl}; delete it under API Keys in the web UI`);
   }
 }

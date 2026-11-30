@@ -73,6 +73,8 @@ export class FakeManager {
   failSessionFor?: string;
   /** Answer DELETE /apikeys/:id with a 500 (Manager trouble). */
   failRevokes = false;
+  /** Stall DELETE /apikeys/:id to exercise independent cleanup deadlines. */
+  revokeGate?: Promise<void>;
   /** Extra output line every new job logs (e.g. to check secret masking). */
   extraJobLog = '';
   /** Drop the connection for this many upcoming GET /jobs/:id requests. */
@@ -266,6 +268,7 @@ export class FakeManager {
 
     let m = /^\/apikeys\/([^/]+)$/.exec(path);
     if (m && req.method === 'DELETE') {
+      if (this.revokeGate) await this.revokeGate;
       if (this.failRevokes) return fail(500, 'internal_error', 'database unavailable');
       const id = decodeURIComponent(m[1]!);
       for (const [tok, v] of this.tokens) if (v.keyId === id) this.tokens.delete(tok);

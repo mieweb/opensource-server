@@ -824,11 +824,15 @@ paths:
     post:
       operationId: cli_device_cancel
       tags: [Auth]
-      summary: CLI device login — abandon a request without creating a key
+      summary: CLI device login — cancel a request and revoke any issued key
       description: >-
         Best-effort cancellation on timeout or Ctrl-C. Authenticated only by
-        the private device_code. Cancels pending or approved requests before
-        redemption; cancelling an unknown or completed request is harmless.
+        the private device_code. Cancels pending or approved requests. If the
+        request has already been redeemed and is still retained by Manager,
+        cancellation revokes the issued API key. This allows cleanup after an
+        interrupted response or a failed credential save. Do not cancel after
+        successfully saving the credential: doing so invalidates that key.
+        Cancelling an unknown or no-longer-retained request is a no-op.
       security: []
       requestBody:
         required: true
