@@ -2,24 +2,17 @@
 
 Use the target Manager's OpenAPI document and MCP tool schemas. Field names below are from the [reviewed Manager API](https://github.com/mieweb/opensource-server/blob/9356491825733fe118c67e0294b78eb289c44f53/create-a-container/openapi.v1.yaml). The public MCP URL is the Manager origin plus `/mcp`. For a client that only supports stdio, the [official MCP setup](https://os.mieweb.org/users/mcp-server/) describes `manager-control-program`, `API_BASE_URL` and `AUTH_TOKEN`.
 
-## Sign in from a non-Cloud project
+## Choose another Manager
 
-If you already have a site-specific API key, configure it in the MCP client. To use browser sign-in for a PHP or other existing app, the MIE CLI can instead run from a local scratch directory. The following was exercised with Node 22.18, CLI 0.3.1 and OS provider 2026.10.4. Choose the verified Manager HTTPS origin before starting. The scratch project is only for authentication.
+The CLI defaults to MIE’s Manager. For another installation, verify the Manager origin on its homepage. If the page links to a different organization, confirm the intended site before sending credentials. The Manager serves JSON at `/api/v1/health` and `/api/openapi.json`.
 
-```sh
-export MANAGER=https://manager.example.org
-client_dir=$(mktemp -d)
-(
-  cd "$client_dir" || exit 1
-  npm install --no-audit --no-fund @mieweb/cli@0.3.1 @mieweb/os-cloud-provider@2026.10.4 &&
-  printf '%s\n' '{"targets":{"mieweb":{"provider":"@mieweb/os-cloud-provider"}}}' > mieweb.jsonc &&
-  printf '%s\n' '{"name":"manager-client"}' > wrangler.jsonc &&
-  MIEWEB_OS_URL="$MANAGER" npm exec -- mieweb login --target mieweb --instance "$MANAGER" &&
-  MIEWEB_OS_URL="$MANAGER" npm exec -- mieweb whoami --target mieweb
-)
+Set the verified origin once in the project's `mieweb.jsonc`. For example, if BioNanomics is the intended Manager:
+
+```json
+{"targets":{"mieweb":{"instanceUrl":"https://manager.os.bionanomics.org"}}}
 ```
 
-Complete the sign-in in your own browser. A successful CLI login stores a key under the Manager origin in `~/.mieweb/os.json`. The skill's read-only check can then use `--cli-login`. For a persistent MCP client configuration use its secret manager to supply a Bearer key for that origin. Remove the scratch directory after use. [CLI authentication and token precedence](https://os.mieweb.org/users/mieweb-cli-deploy/#authentication)
+Then use the same `npx mieweb login` and `npx mieweb whoami` commands from that directory. This keeps both commands on the same instance. The CLI stores browser logins by Manager origin. A CI token supplied through `MIEWEB_OS_TOKEN` takes precedence over a saved login. [CLI quickstart](https://github.com/mieweb/cloud#using-the-mieweb-cli)
 
 ## Create a guest and its routes
 
@@ -62,5 +55,5 @@ Manager ownership, collaborators, OAuth admission, guest login and application r
 
 - **Update in place.** Capture the current release and the IDs of the web service and volume. `update_container` accepts service changes keyed by ID in each entry. Toggle `authRequired` on an existing ID. For a port change, submit a delete entry `{"id":OLD_ID,"deleted":true}` and a new full service in the same request. Check `dnsWarnings`, `pendingRestart` and any returned job. The reviewed schema and implementation differ on omitted env/entrypoint fields. Preserve the full intended values from the deployment's configuration when applying an update. A restart-only `{"restart":true}` refreshes the guest. [Update implementation](https://github.com/mieweb/opensource-server/blob/9356491825733fe118c67e0294b78eb289c44f53/create-a-container/routers/api/v1/containers.js)
 - **Keep state across releases.** Put application data and uploads on a verified volume or external service. Preserve encryption keys separately. The volume path depends on site, owner, hostname and volume name. Detach/delete can leave data available for same-identity reattachment. Proxmox guest backups exclude these bind mounts, so back them up separately and test recovery. Changing owner or hostname needs a data migration plan. [Volume semantics](https://os.mieweb.org/admins/core-concepts/volumes/)
-- **Find the failing layer.** Start with the job and container state. For 502 inspect the guest service and the configured internal port/protocol. For 503 on a gated URL check the domain OAuth proxy before modifying the app. For a running guest with broken pages, inspect its service logs, built assets, environment and database migrations. Use bounded logs such as `journalctl -u <unit> -n 100 --no-pager`. For the Cloud path use `mieweb tail --target mieweb --no-follow`. Avoid pasting environment dumps or auth headers into logs or issues.
+- **Find the failing layer.** Start with the job and container state. For 502 inspect the guest service and the configured internal port/protocol. For 503 on a gated URL check the domain OAuth proxy before modifying the app. For a running guest with broken pages, inspect its service logs, built assets, environment and database migrations. Use bounded logs such as `journalctl -u <unit> -n 100 --no-pager`. For the Cloud path use `npx mieweb tail --no-follow`. Avoid pasting environment dumps or auth headers into logs or issues.
 - **Roll back or clean up.** For durable workloads redeploy the last known good release against a compatible schema. Plan recovery separately for destructive migrations. Remove only the identified disposable guest at the end of a time-limited trial, if cleanup is in scope. Verify the exact hostname is absent and account for detached data. Record what passed and what remains unverified.

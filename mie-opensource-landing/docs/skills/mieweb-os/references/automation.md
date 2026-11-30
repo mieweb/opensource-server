@@ -10,15 +10,21 @@ Choose the deployment method that matches the application.
 
 ## MIE Cloud CLI
 
-For an npm project, install `@mieweb/cli` and `@mieweb/os-cloud-provider` as development dependencies and commit the lockfile. Use Node 22.18+ with both packages. The application needs a DNS-compatible `name` in `wrangler.jsonc` and a start script that listens on `$PORT` (default 8787). Set the app listener port and select an external service domain offered by the Manager. For a private preview, choose a domain configured for proxy authentication and set `authRequired` to `true`.
+Use the installed `mieweb` command or run `npx mieweb` with Node.js 22.18+. For a Cloud app with a DNS-compatible `name` in `wrangler.jsonc` and a start script that listens on `$PORT` (default 8787), run from the app directory:
 
-Example `mieweb.jsonc` (replace host, site ID and domain with values discovered on your instance):
+```sh
+npx mieweb login
+npx mieweb whoami
+npx mieweb deploy
+npx mieweb tail -n 50 --no-follow
+```
+
+The CLI includes the OS provider and defaults to MIE. For a private preview, select the site and domain in Manager and configure the HTTP auth gate before deploying. This example `mieweb.jsonc` uses values you would replace for your installation:
 
 ```json
 {
   "targets": {
     "mieweb": {
-      "provider": "@mieweb/os-cloud-provider",
       "instanceUrl": "https://manager.example.org",
       "siteId": 7,
       "domain": "apps.example.org",
@@ -28,22 +34,15 @@ Example `mieweb.jsonc` (replace host, site ID and domain with values discovered 
 }
 ```
 
-```sh
-npm exec -- mieweb login --target mieweb --instance https://manager.example.org
-npm exec -- mieweb whoami --target mieweb
-npm exec -- mieweb deploy --target mieweb
-npm exec -- mieweb tail --target mieweb -n 50 --no-follow
-```
-
-The browser login creates an instance-specific Manager key. Use the same instance URL for later verbs. `MIEWEB_OS_TOKEN` overrides the cached login, and `MIEWEB_OS_URL` overrides the configured instance. Pair the token with its issuing Manager. Code transfer uses the SSH identity enrolled for that Manager user. Deploy from a clean checkout: sync includes untracked and modified files that pass repository `.gitignore` rules. `sync: false` only provisions infrastructure.
+Code transfer uses the SSH identity enrolled for the Manager user. Deploy from a clean checkout: sync includes modified and untracked files allowed by repository `.gitignore` rules. Set `sync: false` when you only need to provision infrastructure.
 
 The provider owns the app HTTP route, SSH on 22, and explicitly declared extra TCP/UDP services. Declare all desired services and environment values in the deployment configuration. Later deploys remove undeclared entries. Supply each app secret as `MIEWEB_OS_SECRET_<NAME>` for every deploy. A code-only change normally syncs in place. An image or GPU change can replace the container. Check that the attached writable `/mnt/data` volume is ready and contains the data you need before replacement, and verify backups. Use `destroy` only on an identified, authorized target. The provider reattaches retained storage for the same site, owner and app name on supported Managers.
 
-`mieweb images build|push|inspect|status` handles OCI images referenced by `wrangler.jsonc`'s `containers` list. `mieweb registry login` authenticates to the registry. Use Manager MCP or its API for inventory and lifecycle operations on general-purpose LXC containers. [Cloud CLI](https://github.com/mieweb/cloud/blob/f207566aebe20eb709f87280620246cc6978d287/packages/cli/README.md) · [Provider implementation](https://github.com/mieweb/opensource-server/blob/9356491825733fe118c67e0294b78eb289c44f53/packages/os-cloud-provider/src/deploy.ts) · [Operator guide](https://os.mieweb.org/users/mieweb-cli-deploy/)
+`mieweb images build|push|inspect|status` handles OCI images referenced by `wrangler.jsonc`'s `containers` list. `mieweb registry login` authenticates to the registry. Use Manager MCP or its API for inventory and lifecycle operations on general-purpose LXC containers. [Cloud CLI](https://github.com/mieweb/cloud#using-the-mieweb-cli) · [Provider implementation](https://github.com/mieweb/opensource-server/blob/9356491825733fe118c67e0294b78eb289c44f53/packages/os-cloud-provider/src/deploy.ts) · [Operator guide](https://os.mieweb.org/users/mieweb-cli-deploy/)
 
 ## Example trusted-branch workflow
 
-For a Cloud application with npm, save this as `.github/workflows/deploy-os.yml`. Set a GitHub environment named `staging`, restrict its deployment branches to `main`, and configure its `MIEWEB_OS_URL` variable and the two named secrets. Enroll the matching SSH public key for the deployment user. Set the real site and domain in `mieweb.jsonc`. Add any app-specific `MIEWEB_OS_SECRET_*` values to the deploy step. Replace `npm test` with the project's test command if needed.
+For a Cloud application with npm, save this as `.github/workflows/deploy-os.yml`. Pin the public `mieweb` package as a development dependency in the project lockfile for CI. Set a GitHub environment named `staging`, restrict its deployment branches to `main`, and configure the two named secrets. Enroll the matching SSH public key for the deployment user. Set the verified Manager origin, site and domain in `mieweb.jsonc`. Add any app-specific `MIEWEB_OS_SECRET_*` values to the deploy step. Replace `npm test` with the project's test command if needed.
 
 ```yaml
 name: Deploy to OS staging
@@ -73,18 +72,17 @@ jobs:
       - name: Deploy the reviewed revision
         shell: bash
         env:
-          MIEWEB_OS_URL: ${{ vars.MIEWEB_OS_URL }}
           MIEWEB_OS_TOKEN: ${{ secrets.MIEWEB_OS_TOKEN }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
           set -euo pipefail
-          : "${MIEWEB_OS_URL:?Set the staging Manager URL}" "${MIEWEB_OS_TOKEN:?Set the Manager token}"
+          : "${MIEWEB_OS_TOKEN:?Set the Manager token}"
           eval "$(ssh-agent -s)"
           trap 'ssh-agent -k >/dev/null' EXIT
           ssh-add - <<< "${DEPLOY_SSH_KEY:?Set the deploy key}"
           unset DEPLOY_SSH_KEY
-          ./node_modules/.bin/mieweb whoami --target mieweb
-          ./node_modules/.bin/mieweb deploy --target mieweb
+          npx --no mieweb whoami
+          npx --no mieweb deploy
 ```
 
 The Cloud SSH client uses first-connection trust and keeps its pin in `~/.mieweb/known_hosts`. An ephemeral runner starts with an empty pin file. For a known existing container, provision its verified fingerprint on the runner using the provider's `[host]:port SHA256:…` format. After deployment, test the application health check and the expected unauthenticated and authorized proxy responses. A running container alone only confirms the operating system started.

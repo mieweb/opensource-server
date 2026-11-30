@@ -5,21 +5,24 @@ description: Deploy, update, and debug applications on an opensource-server clus
 
 # Deploy to an MIE OpenSource cluster
 
-Start with the homepage the user supplied. Follow its **Create a Container** or **Manager** link. Resolve four values separately: the Manager HTTPS origin, the signed-in account, the site ID, and the domain for the app. One Manager can serve several sites. A domain alias can serve another installation's documentation and links. The landing origin or the conventional `manager.<landing-host>` can be checked without credentials as candidates; a successful health response establishes reachability, not ownership or which site to use. If a link points to a different organization than the requested destination, verify the intended Manager and site before sending credentials. Site IDs and domain IDs belong to that Manager.
-
 ## Connect
 
-1. Request `/api/v1/health` and `/api/openapi.json` on the candidate Manager without credentials. Expect JSON, a health status and the Manager API schema. A 200 HTML landing page is a different service. Use the API base path from the live schema.
-2. Connect an MCP client to `<manager>/mcp` over Streamable HTTP. Supply the intended Manager's API key through the client's secret configuration as `Authorization: Bearer …`. Discover tools, call `get_session`, then `list_sites`. An anonymous client may be able to list tools. Verify the account before provisioning. If MCP is unavailable, the same operations are documented at `<manager>/api`.
-3. Use the browser CLI login on a trusted workstation or a site-specific API key from the Manager. For interactive login, use the [standalone sign-in recipe](references/manager.md#sign-in-from-a-non-cloud-project) or install the provider in your [Cloud project](references/automation.md), then run `mieweb login --target mieweb --instance "$MANAGER"` and `MIEWEB_OS_URL="$MANAGER" mieweb whoami --target mieweb`. The CLI caches the key by exact origin. An exported `MIEWEB_OS_TOKEN` overrides that cache. Keep keys in the client or a secret store.
-4. An agent without a configured MCP client can use the optional [read-only connection check](scripts/check_manager.py) from an installed copy of this skill:
+For os.mieweb.org, run these commands from any directory with Node.js 22.18 or newer:
 
-   ```sh
-   uv run --script scripts/check_manager.py "$MANAGER"
-   uv run --script scripts/check_manager.py "$MANAGER" --cli-login
-   ```
+```sh
+npx mieweb login
+npx mieweb whoami
+```
 
-   Run from the skill directory and set `MANAGER` to the verified HTTPS origin. Use `--token-env NAME` for a secret already supplied in an environment variable. The first command checks public health and performs the MCP handshake. The second checks the account and lists site IDs. A missing login can be resolved in the Manager's browser flow while local application checks proceed.
+If `command -v mieweb` finds the installed CLI, use `mieweb login` and `mieweb whoami`. Sign-in opens the browser and saves a credential for that Manager on this machine. If you already have an authenticated MCP connection, start with `get_session`.
+
+For another cluster, open its homepage and verify the **Manager** link. Configure [the alternate Manager](references/manager.md#choose-another-manager) before signing in. The Manager origin, site ID and app domain can differ.
+
+Connect to `<manager>/mcp` over Streamable HTTP using the Manager's Bearer key from the client's secret store. Call `get_session` to verify the account and `list_sites` to choose the site. The [connection check](scripts/check_manager.py) can use a saved CLI login directly. For MIE, run it from the skill directory:
+
+```sh
+uv run --script scripts/check_manager.py https://manager.os.mieweb.org --cli-login
+```
 
 ## Select how the application will run
 
