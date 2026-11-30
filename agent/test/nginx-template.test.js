@@ -34,6 +34,40 @@ const httpService = {
   externalDomain: { name: 'example.com', authServer: null },
 };
 
+function proxyHeaders(conf, upstream) {
+  const start = conf.indexOf(`proxy_pass ${upstream};`);
+  assert.notStrictEqual(start, -1, `expected proxy to ${upstream}`);
+  return conf.slice(start, conf.indexOf('\n    }', start));
+}
+
+test('bootstrap Manager proxy preserves the original Host authority and non-default port', async () => {
+  const conf = await render({});
+  const location = proxyHeaders(conf, 'http://localhost:3000');
+  // $host strips the request port. $http_host forwards the complete authority
+  // both for manager.example.com and for manager.example.com:8443.
+  assert.match(location, /proxy_set_header Host \$http_host;/);
+  assert.match(location, /proxy_set_header X-Forwarded-Host \$http_host;/);
+  assert.match(location, /proxy_set_header X-Forwarded-Proto \$scheme;/);
+  assert.doesNotMatch(location, /proxy_set_header (?:Host|X-Forwarded-Host) \$host;/);
+});
+
+test('configured Manager service proxy preserves authority while OAuth subrequests keep their own headers', async () => {
+  const conf = await render({
+    httpServices: [{
+      ...httpService,
+      externalHostname: 'manager',
+      authRequired: true,
+      externalDomain: { name: 'example.com', authServer: 'https://auth.example.com' },
+    }],
+  });
+  const location = proxyHeaders(conf, 'http://10.254.1.5:3000');
+  assert.match(location, /proxy_set_header Host \$http_host;/);
+  assert.match(location, /proxy_set_header X-Forwarded-Host \$http_host;/);
+  assert.doesNotMatch(location, /proxy_set_header (?:Host|X-Forwarded-Host) \$host;/);
+  assert.match(conf, /location \/oauth2\/ \{\s*proxy_pass https:\/\/auth\.example\.com;\s*proxy_set_header Host \$host;/);
+  assert.match(conf, /location = \/oauth2\/auth \{[\s\S]*?proxy_set_header Host\s+\$host;/);
+});
+
 test('http context loads the accounting module, dict, and vars', async () => {
   const conf = await render({});
   assert.match(conf, /js_import accounting from \/opt\/opensource-server\/agent\/njs\/accounting\.js;/);

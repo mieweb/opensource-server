@@ -6,7 +6,6 @@ import { after, afterEach, before, beforeEach, describe, test } from 'node:test'
 import { AuthError } from '@mieweb/deploy-contract';
 import type { DeployContext, ProviderEnv } from '@mieweb/deploy-contract';
 import { runProviderConformance } from '@mieweb/deploy-contract/testkit';
-import { startLoopback } from '../src/auth.ts';
 import { createProvider, type ProviderOptions } from '../src/index.ts';
 import { SshError, type SshTarget } from '../src/ssh.ts';
 import { FakeManager } from './fake-manager.ts';
@@ -538,93 +537,55 @@ describe('whoami', () => {
 });
 
 describe('login / logout', () => {
-  /** Plays the browser: follow the Manager redirect, load the loopback page, post the fragment. */
+  /** Browser approval stays entirely on Manager, as it would on a phone. */
   async function browser(url: string): Promise<void> {
-    const res = await fetch(url, { redirect: 'manual' });
-    const loc = new URL(res.headers.get('location')!);
-    const page = await fetch(`${loc.origin}${loc.pathname}`);
-    assert.match(await page.text(), /Finishing sign-in/);
-    const post = await fetch(`${loc.origin}/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain', Origin: loc.origin },
-      body: loc.hash.slice(1),
-    });
-    assert.equal(post.status, 200);
+    const page = await fetch(url);
+    assert.equal(page.status, 200);
+    const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(response.status, 200);
   }
 
-  test('loopback handoff stores the key per instance; whoami uses it; logout revokes it', async () => {
+  test('device approval stores the key per instance; whoami and logout retain existing behavior', async () => {
     const creds = join(dir, 'login-creds.json');
     const env = { MIEWEB_OS_TOKEN: '', MIEWEB_OS_CREDENTIALS: creds };
     let opened = '';
-    const p = provider(env, {
-      login: {
-        openBrowser: (u) => {
-          opened = u;
-          void browser(u);
-        },
-      },
-    });
-
+    let time = 0;
+    let browserDone = Promise.resolve();
+    const waits: number[] = [];
+    const p = provider(env, { login: {
+      now: () => time,
+      sleep: async (ms) => { await browserDone; waits.push(ms); time += ms; },
+      openBrowser: (url) => { opened = url; browserDone = browser(url); },
+    } });
     const h = harness({ argv: ['--instance', `${fake.url}/`] });
     await p.login!(h.ctx);
-    const q = new URL(opened).searchParams;
-    assert.equal(new URL(opened).pathname, '/api/v1/auth/cli/callback');
-    assert.match(q.get('state')!, /^[A-Za-z0-9_-]{32}$/);
-    assert.match(q.get('client')!, /^mieweb-cli@/);
-
+    const url = new URL(opened);
+    assert.equal(url.pathname, '/api/v1/auth/cli/device');
+    assert.equal(url.searchParams.size, 1);
+    const userCode = url.searchParams.get('user_code')!;
+    assert.match(userCode, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    assert.ok(h.logs.some((l) => l.includes(`Confirmation code: ${userCode}`)));
+    assert.ok(h.logs.some((l) => l.includes('compare this code')));
+    const deviceCode = fake.requests.find((r) => r.path === '/auth/cli/device/token')!.body.device_code;
+    assert.match(deviceCode, /^[A-Za-z0-9_-]{43}$/);
+    assert.ok(!h.logs.join('').includes(deviceCode));
+    assert.ok(!opened.includes(deviceCode));
+    assert.ok(!fake.requests.some((r) => r.path.includes('/callback')));
+    assert.match(fake.requests.find((r) => r.path === '/auth/cli/device')!.body.client, /^mieweb-cli@/);
+    assert.deepEqual(waits, [5000]);
     const stored = JSON.parse(await readFile(creds, 'utf8'));
     assert.deepEqual(Object.keys(stored.instances), [fake.url]);
     assert.equal(stored.instances[fake.url].token, 'minted-key');
     assert.equal(stored.instances[fake.url].apiKeyId, 'key-2');
     assert.equal((await stat(creds)).mode & 0o777, 0o600);
-
     assert.deepEqual(await p.whoami!(harness().ctx), { authenticated: true, account: 'alice', method: 'login' });
-
-    // Logging in again revokes the key it replaces.
     fake.nextKey = { key: 'minted-key-2', id: 'key-3', user: 'alice' };
     await p.login!(h.ctx);
     assert.equal(fake.tokens.has('minted-key'), false);
-
     await p.logout!(harness().ctx);
-    assert.equal(fake.tokens.has('minted-key-2'), false, 'key revoked server-side');
+    assert.equal(fake.tokens.has('minted-key-2'), false);
     assert.deepEqual(JSON.parse(await readFile(creds, 'utf8')).instances, {});
     assert.deepEqual(await p.whoami!(harness().ctx), { authenticated: false });
-  });
-
-  test('a login that gives up before the browser hands over the code mints no key', async () => {
-    const p = provider(
-      { MIEWEB_OS_TOKEN: '', MIEWEB_OS_CREDENTIALS: join(dir, 'gaveup.json') },
-      { login: { timeoutMs: 200, openBrowser: () => {} } },
-    );
-    await assert.rejects(p.login!(harness({ argv: ['--instance', fake.url] }).ctx), /Timed out/);
-    assert.equal(fake.redeemed, 0);
-  });
-
-  test('the loopback listener honors an abort that fired before it was listening', async () => {
-    const loop = await startLoopback('s'.repeat(32), AbortSignal.abort(new Error('user cancelled')), 60_000);
-    try {
-      await assert.rejects(loop.result, /user cancelled/);
-    } finally {
-      loop.close();
-    }
-  });
-
-  test('a handoff with the wrong state is rejected', async () => {
-    const env = { MIEWEB_OS_TOKEN: '', MIEWEB_OS_CREDENTIALS: join(dir, 'state-creds.json') };
-    let status = 0;
-    const p = provider(env, {
-      login: {
-        timeoutMs: 300,
-        openBrowser: (u) => {
-          const port = new URL(u).searchParams.get('port');
-          void fetch(`http://127.0.0.1:${port}/token`, { method: 'POST', body: 'key=k&id=i&state=forged' }).then(
-            (r) => (status = r.status),
-          );
-        },
-      },
-    });
-    await assert.rejects(p.login!(harness().ctx), /Timed out/);
-    assert.equal(status, 400);
   });
 
   test('logout warns that an env token cannot be cleared', async () => {

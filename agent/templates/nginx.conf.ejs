@@ -200,12 +200,13 @@ http {
       proxy_pass http://localhost:3000;
       proxy_http_version 1.1;
 
-      <%_ /* Proxy headers */ -%>
-      proxy_set_header Host $host;
+      <%_ /* Preserve the public authority, including a non-default port, so
+            Manager-generated verification URLs match the CLI's Manager URL. */ -%>
+      proxy_set_header Host $http_host;
       proxy_set_header X-Real-IP $remote_addr;
       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
       proxy_set_header X-Forwarded-Proto $scheme;
-      proxy_set_header X-Forwarded-Host $host;
+      proxy_set_header X-Forwarded-Host $http_host;
       proxy_set_header X-Forwarded-Port $server_port;
 
       <%_ /* WebSocket support */ -%>
@@ -359,12 +360,13 @@ http {
       proxy_pass <%= service.backendProtocol %>://<%= service.container.ipv4Address %>:<%= service.internalPort %>;
       proxy_http_version 1.1;
       
-      <%_ /* Proxy headers */ -%>
-      proxy_set_header Host $host;
+      <%_ /* Keep the original authority here too: the configured Manager is
+            an HTTP service, and its verification URLs must retain the port. */ -%>
+      proxy_set_header Host $http_host;
       proxy_set_header X-Real-IP $remote_addr;
       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
       proxy_set_header X-Forwarded-Proto $scheme;
-      proxy_set_header X-Forwarded-Host $host;
+      proxy_set_header X-Forwarded-Host $http_host;
       proxy_set_header X-Forwarded-Port $server_port;
       
       <%_ /* WebSocket support */ -%>

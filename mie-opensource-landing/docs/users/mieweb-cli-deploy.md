@@ -92,7 +92,32 @@ or log in interactively:
 mieweb login --target mieweb [--instance https://os.mieweb.org]
 ```
 
-`login` opens your browser to the Manager. After you sign in and confirm, the browser passes a short-lived, single-use sign-in code to a temporary listener the CLI runs on `127.0.0.1`. The CLI then exchanges that code directly with the Manager for an API key; the key itself never passes through the browser. A code that isn't redeemed within two minutes expires without creating a key. The key is stored in `~/.mieweb/os.json` (mode `0600`), keyed by instance, so you can stay logged in to several instances at once. `mieweb logout --target mieweb` revokes the key and removes it from that file. `mieweb whoami --target mieweb` shows who you are signed in as.
+`login` prints a Manager URL and a short verification code, and tries to open
+your browser. You can open the printed URL on your phone or another computer,
+including when the CLI runs on a remote server over SSH. No localhost listener
+or SSH port forwarding is needed.
+
+Sign in to Manager, check its address, and compare the code on the approval
+page with the code in your terminal. Only approve if the codes match and you
+started this login. This comparison is required even when the link already
+contains the code. Reject an unexpected request or a code mismatch.
+
+The CLI waits for approval through outbound HTTPS polling, then retrieves an
+API key using a separate private device credential. The private credential and
+API key never pass through the browser. The request expires after five minutes;
+unredeemed, denied, or cancelled requests create no key. Ctrl-C stops waiting
+and attempts to cancel the request. Manager keeps approved requests available
+until redemption or expiry, so a brief connection failure does not lose approval.
+If the CLI cannot save a newly issued key, it attempts to cancel the request
+and revoke that key. Cancellation after redemption revokes the issued key while
+Manager retains the request; the CLI stops cancellation cleanup after a
+successful save.
+
+The key is stored in `~/.mieweb/os.json` (mode `0600`), keyed by instance, so you
+can stay logged in to several instances at once. `mieweb logout --target mieweb`
+revokes the key and removes it from that file. `mieweb whoami --target mieweb`
+shows who you are signed in as. If Manager does not support device login,
+update Manager or use an API key through `MIEWEB_OS_TOKEN`.
 
 `MIEWEB_OS_TOKEN` always takes precedence over the stored login.
 
