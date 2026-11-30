@@ -99,6 +99,31 @@ components:
       required: [data]
       properties:
         data: {}
+    CliDeviceCredential:
+      type: object
+      required: [device_code]
+      properties:
+        device_code:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{43}$'
+          description: Private device credential returned only to the CLI; never put it in a URL or browser page.
+    CliDeviceAuthorization:
+      type: object
+      required: [device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval]
+      properties:
+        device_code: { type: string, pattern: '^[A-Za-z0-9_-]{43}$', description: Private credential used by the CLI to poll and redeem this request }
+        user_code: { type: string, description: Short verification code displayed in both the terminal and browser, example: K7MP-R4TW }
+        verification_uri: { type: string, format: uri, description: Manager browser page where a code can be entered }
+        verification_uri_complete: { type: string, format: uri, description: Same Manager page with the public user_code prefilled; still requires comparison and consent }
+        expires_in: { type: integer, minimum: 1, description: Request lifetime in seconds, example: 300 }
+        interval: { type: integer, minimum: 5, description: Minimum delay in seconds before each token request, example: 5 }
+    CliLoginKey:
+      type: object
+      required: [key, id, user]
+      properties:
+        key: { type: string, description: API key returned once to the redeeming CLI }
+        id: { type: string }
+        user: { type: string }
     Notification:
       type: object
       properties:
@@ -695,13 +720,146 @@ paths:
       responses:
         '302': { description: 'Redirect to the post-login destination on success, or /login?oidc_error=<code> on failure' }
         '404': { description: 'OIDC not configured (code: oidc_disabled)' }
+  /auth/cli/device:
+    get:
+      operationId: cli_device_verify
+      tags: [Auth]
+      summary: CLI device login — enter or compare the short verification code
+      description: >-
+        Browser-facing HTML. Sign in through the normal password or OIDC flow,
+        then compare the displayed user code with the terminal and explicitly
+        approve or deny access. A prefilled URL still requires confirmation.
+        The private device credential and API key never appear in this page.
+      security: []
+      parameters:
+        - { in: query, name: user_code, schema: { type: string }, description: Public short code printed by the CLI; omit to enter it manually }
+      responses:
+        '200': { description: HTML code-entry or confirmation form }
+        '302': { description: Redirect through browser sign-in }
+        '400': { description: Unknown, expired or already-approved request }
+        '429': { description: Too many code lookups; Retry-After gives the delay in seconds }
+    post:
+      operationId: cli_device_start
+      tags: [Auth]
+      summary: Start a CLI device login (JSON) or submit browser consent (form)
+      description: >-
+        A CLI sends application/json without a browser session to create a
+        five-minute request. The response has a private device_code for CLI
+        requests and a separate public user_code to compare in the browser.
+        This endpoint never creates an API key. Rate limited by client address.
+        A browser form submission instead requires a signed-in session, CSRF
+        token, per-form nonce, and an explicit code-match confirmation for
+        approval. Bearer-only consent is rejected. A successful form submission
+        records approval or denial and tells the user to return to the terminal.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                client: { type: string, pattern: '^[A-Za-z0-9._@-]{1,64}$', description: Informational client label, not verified identity }
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [_csrf, user_code, nonce, decision]
+              properties:
+                _csrf: { type: string }
+                user_code: { type: string }
+                nonce: { type: string, description: One-time form nonce bound to the browser session and pending request }
+                confirm: { type: string, enum: ['yes'], description: Required for approval; explicitly confirms that the displayed code matches the terminal }
+                decision: { type: string, enum: [approve, deny] }
+      responses:
+        '200':
+          description: JSON device authorization response, or HTML approval/denial receipt for a browser form
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/CliDeviceAuthorization' }
+            text/html:
+              schema: { type: string }
+        '400': { description: Invalid request, missing code comparison, or expired/replayed consent }
+        '401': { description: Browser consent requires a signed-in session }
+        '403': { description: Invalid CSRF token or disallowed browser request to the JSON endpoint }
+        '413': { description: JSON body exceeds 4 KB }
+        '429': { description: Too many requests; Retry-After gives the delay in seconds }
+  /auth/cli/device/token:
+    post:
+      operationId: cli_device_token
+      tags: [Auth]
+      summary: CLI device login — poll for approval and redeem once for an API key
+      description: >-
+        No browser session or CSRF token is used: the private device_code in
+        the JSON body authenticates the waiting CLI. Wait at least interval
+        seconds before each request. authorization_pending means keep waiting;
+        slow_down means increase the interval by five seconds for all later
+        requests. On approval, consumption is single-use and only this request
+        creates an API key. Denied, expired, cancelled and unredeemed requests
+        never create a key. Connection timeouts should back off exponentially.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CliDeviceCredential' }
+      responses:
+        '200':
+          description: The new API key (plaintext, returned once)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/CliLoginKey' }
+        '400': { description: 'Device flow result (code: authorization_pending, slow_down, access_denied, expired_token or invalid_grant)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Browser requests are not accepted on the CLI-only endpoint }
+        '413': { description: JSON body exceeds 4 KB }
+        '429': { description: Too many requests; Retry-After gives the delay in seconds }
+  /auth/cli/device/cancel:
+    post:
+      operationId: cli_device_cancel
+      tags: [Auth]
+      summary: CLI device login — abandon a request without creating a key
+      description: >-
+        Best-effort cancellation on timeout or Ctrl-C. Authenticated only by
+        the private device_code. Cancels pending or approved requests before
+        redemption; cancelling an unknown or completed request is harmless.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CliDeviceCredential' }
+      responses:
+        '200':
+          description: Request cancelled (idempotent)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [cancelled]
+                    properties:
+                      cancelled: { type: boolean, enum: [true] }
+        '400': { description: Invalid device credential }
+        '403': { description: Browser requests are not accepted on the CLI-only endpoint }
+        '413': { description: JSON body exceeds 4 KB }
+        '429': { description: Too many requests; Retry-After gives the delay in seconds }
   /auth/cli/callback:
     get:
       operationId: cli_login_authorize
       tags: [Auth]
       summary: CLI loopback login — browser confirmation page
       description: >-
-        Browser-facing (HTML), used by `mieweb login`. Without a session, it
+        Browser-facing (HTML), retained for older CLI versions. Without a session, it
         redirects through the normal sign-in (OIDC or /login) and comes back
         here. With a session, it renders a confirmation form that POSTs back to
         this path. A GET never mints a key.
@@ -1701,7 +1859,9 @@ paths:
     patch:
       operationId: patch_external_domain
       tags: [External Domains]
-      summary: Partial update (admin). Only provided fields change; renaming resets DNS verification; `mailEnabled: true` runs Check DNS against the name being saved and requires the send gate (SPF + DKIM + DMARC).
+      summary: >-
+        Partial update (admin). Only provided fields change; renaming resets DNS verification;
+        `mailEnabled: true` runs Check DNS against the name being saved and requires the send gate (SPF + DKIM + DMARC).
       requestBody:
         content:
           application/json:

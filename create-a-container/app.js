@@ -65,6 +65,14 @@ function buildApp({
   // CLI has no session, and the code in the body is its only credential.
   app.post('/api/v1/auth/cli/token', require('./routers/api/v1/cli-auth').tokenRoute);
 
+  // Cross-device CLI login uses a private device credential, not a browser
+  // cookie. Only these JSON requests bypass session/CSRF; the HTML consent
+  // form at /device continues through the ordinary browser middleware below.
+  const cliDeviceAuth = require('./routers/api/v1/cli-device-auth');
+  app.post('/api/v1/auth/cli/device', cliDeviceAuth.startRoute);
+  app.post('/api/v1/auth/cli/device/token', cliDeviceAuth.tokenRoute);
+  app.post('/api/v1/auth/cli/device/cancel', cliDeviceAuth.cancelRoute);
+
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
 

@@ -13,11 +13,20 @@ Example config: [`examples/mieweb.jsonc`](examples/mieweb.jsonc).
 | `deploy` | `list_containers?hostname=` → `create_container` \| `update_container` (only when config differs) \| `delete_container`+`create_container` when the image or GPU requirement changes; poll `get_job`; `get_container` for the URL, VMID and SSH port; then wait for SSH and sync the worktree (honoring `.gitignore`) into `/opt/app/src` and restart `app.service` over SSH |
 | `destroy` | `delete_container` (the `/mnt/data` volume is retained) |
 | `whoami` | `get_session` |
-| `login` / `logout` | `/api/v1/auth/cli/callback` loopback handoff / `delete_api_key` |
+| `login` / `logout` | `/api/v1/auth/cli/device` browser approval and outbound HTTPS token polling / `delete_api_key` |
 | `tail` | `get_container` for the SSH port, then `sudo journalctl -u app.service -f` over SSH (`-n/--lines N`, `--no-follow`, `--since <time>`) |
 | `dev` | not implemented (there's no remote dev mode) |
 
 `DeployResult.resources` holds one `{ kind: 'container', binding: <name>, id: <VMID> }`.
+
+`login` prints a short verification code and a Manager URL. Open the URL on
+any device, including a phone while the CLI runs on a server over SSH. Check
+the Manager address and compare the browser's code with your terminal before
+approving. The CLI opens no listener; it waits through outbound HTTPS requests
+and retrieves the key using a separate private device credential. Requests
+expire after five minutes and create no key until redeemed by the CLI. The
+Manager must support the device login endpoints; update an older Manager or
+use `MIEWEB_OS_TOKEN` with an API key created in the Manager UI.
 
 ## Development
 
@@ -32,6 +41,12 @@ pnpm typecheck
 pnpm build         # tsc → dist/ (ESM .js + .d.ts), run automatically on pack/publish
 pnpm gen:types     # generate src/generated/manager-api.ts (gitignored) from the Manager's OpenAPI spec; typecheck and build run it
 ```
+
+After `npm ci --prefix ../../create-a-container`, run
+`pnpm test:auth-integration` to exercise the provider against a real Manager
+with an isolated SQLite database and a separate browser session. It checks
+pending approval, code comparison, key saving, identity, and logout, and fails
+if login attempts to open a local listener. CI runs this on Node 22 and 24.
 
 Notable libraries do the general-purpose work: [`openapi-fetch`](https://www.npmjs.com/package/openapi-fetch) is the Manager client, typed by the Manager's OpenAPI spec; [`p-retry`](https://www.npmjs.com/package/p-retry) handles retries (GETs on dropped connections, SSH while a container boots); [`open`](https://www.npmjs.com/package/open) opens the browser for `login`; [`read`](https://www.npmjs.com/package/read) handles terminal prompts; and [`shell-quote`](https://www.npmjs.com/package/shell-quote) quotes remote commands.
 

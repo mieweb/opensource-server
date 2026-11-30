@@ -4,6 +4,7 @@
  * Shapes follow create-a-container/openapi.v1.yaml.
  */
 
+import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 
 export interface FakeService {
@@ -86,8 +87,16 @@ export class FakeManager {
   jobGate?: Promise<void>;
   /** Handoff params the fake CLI-auth route will embed. */
   nextKey = { key: 'minted-key', id: 'key-2', user: 'alice' };
-  /** One-time CLI sign-in codes → their state; and how many were redeemed. */
-  readonly codes = new Map<string, string>();
+  /** Pending requests and browser decisions, independently addressed by public/private codes. */
+  readonly devices = new Map<string, { userCode: string; state: 'pending' | 'approved' | 'denied' | 'cancelled' | 'redeemed'; issuedKey?: string }>();
+  deviceExpiresIn = 300;
+  deviceInterval = 5;
+  noDeviceAuth = false;
+  devicePollErrors: { code: string; status?: number; retryAfter?: string }[] = [];
+  dropDevicePolls = 0;
+  devicePollGate?: Promise<void>;
+  deviceCancelGate?: Promise<void>;
+  cancelledDevices = 0;
   redeemed = 0;
 
   private nextId = 100;
@@ -201,27 +210,46 @@ export class FakeManager {
 
     if (req.method === 'GET' && path === '/health') return ok({ status: 'ok', oidcEnabled: false });
 
-    // Browser-facing CLI handoff (the real route requires a session + confirm;
-    // the fake just "approves" immediately).
-    if (path === '/auth/cli/callback' && req.method === 'GET') {
-      // Like the real route: only redirect to a loopback port, never to a
-      // caller-chosen host.
-      const port = Number(url.searchParams.get('port'));
-      if (!Number.isInteger(port) || port < 1 || port > 65535) return fail(400, 'bad_port');
-      const state = url.searchParams.get('state')!;
-      // Like the real route: a one-time code, no key until it's redeemed.
-      const code = `code-${this.nextId++}`;
-      this.codes.set(code, state);
-      const frag = new URLSearchParams({ code, state });
-      res.writeHead(303, { Location: `http://127.0.0.1:${port}/callback#${frag}` });
-      res.end();
-      return;
+    if (path.startsWith('/auth/cli/device') && this.noDeviceAuth) return fail(404, 'not_found');
+    if (path === '/auth/cli/device' && req.method === 'POST' && !url.search) {
+      const deviceCode = randomBytes(32).toString('base64url');
+      const readable = String(this.nextId++).padStart(8, '0');
+      const userCode = `${readable.slice(0, 4)}-${readable.slice(4)}`;
+      this.devices.set(deviceCode, { userCode, state: 'pending' });
+      const verification = `${this.url}/api/v1/auth/cli/device`;
+      return ok({ device_code: deviceCode, user_code: userCode, verification_uri: verification,
+        verification_uri_complete: `${verification}?user_code=${userCode}`, expires_in: this.deviceExpiresIn, interval: this.deviceInterval });
     }
-    if (path === '/auth/cli/token' && req.method === 'POST') {
-      // Like the real route: a single-use code, bound to its state.
-      const state = this.codes.get(body?.code);
-      this.codes.delete(body?.code);
-      if (!state || state !== body?.state) return fail(400, 'invalid_code');
+    // The browser approves using only the short public code, never the secret.
+    if (path === '/auth/cli/device' && url.searchParams.has('user_code')) {
+      const device = [...this.devices.values()].find((d) => d.userCode === url.searchParams.get('user_code'));
+      if (!device || device.state !== 'pending') return fail(400, 'invalid_code');
+      if (req.method === 'POST') device.state = body?.decision === 'deny' ? 'denied' : 'approved';
+      return ok({ user_code: device.userCode, state: device.state });
+    }
+    if (path === '/auth/cli/device/cancel' && req.method === 'POST') {
+      if (this.deviceCancelGate) await this.deviceCancelGate;
+      const device = this.devices.get(body?.device_code);
+      if (device) {
+        if (device.issuedKey) this.tokens.delete(device.issuedKey);
+        device.state = 'cancelled'; this.cancelledDevices += 1;
+      }
+      return ok({ cancelled: true });
+    }
+    if (path === '/auth/cli/device/token' && req.method === 'POST') {
+      if (this.devicePollGate) await this.devicePollGate;
+      if (this.dropDevicePolls > 0) { this.dropDevicePolls -= 1; req.socket.destroy(); return; }
+      const scripted = this.devicePollErrors.shift();
+      if (scripted) {
+        if (scripted.retryAfter) res.setHeader('Retry-After', scripted.retryAfter);
+        return fail(scripted.status ?? 400, scripted.code);
+      }
+      const device = this.devices.get(body?.device_code);
+      if (!device || device.state === 'cancelled' || device.state === 'redeemed') return fail(400, 'invalid_grant');
+      if (device.state === 'pending') return fail(400, 'authorization_pending');
+      if (device.state === 'denied') return fail(400, 'access_denied');
+      device.state = 'redeemed';
+      device.issuedKey = this.nextKey.key;
       this.redeemed += 1;
       this.tokens.set(this.nextKey.key, { user: this.nextKey.user, keyId: this.nextKey.id });
       return ok({ ...this.nextKey });
