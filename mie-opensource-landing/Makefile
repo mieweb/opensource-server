@@ -8,7 +8,7 @@ SITE_DEST := $(DESTDIR)$(PREFIX)/mie-opensource-landing/site
 
 STAGE := $(CURDIR)/.pkg/buildroot
 
-.PHONY: help deps skill-archive build dev test install deb rpm apk package clean
+.PHONY: help deps build dev test install deb rpm apk package clean
 
 help:
 	@echo "mie-opensource-landing — builds the opensource-docs package."
@@ -18,7 +18,7 @@ help:
 	@echo "  build    build the documentation site (zensical build)"
 	@echo "  install  stage the site into DESTDIR (default /)"
 	@echo "  dev      run the live-reloading docs server (zensical serve)"
-	@echo "  test     run tests (none; the docs site is validated by build)"
+	@echo "  test     verify the published deployment skill"
 	@echo "  deb      build the .deb package"
 	@echo "  rpm      build the .rpm package"
 	@echo "  apk      build the .apk package"
@@ -30,22 +30,16 @@ help:
 deps:
 	uv sync --frozen
 
-skill-archive: deps
-	cd docs/skills && uv run --frozen python -m zipfile -c mieweb-os.zip mieweb-os
-
-build: skill-archive
+build: deps
 	# Environment-dependent Manager links must be rendered for this installation.
 	uv run --frozen zensical build --clean
-	# Serve the installable Markdown and its relative resources alongside the rendered guide.
-	cp -R docs/skills/mieweb-os site/skills/
+	uv run --frozen python scripts/publish_skill.py
 
-dev: skill-archive
-	uv run zensical serve
+dev: deps
+	uv run --frozen python scripts/publish_skill.py --dev
 
-# No test suite; the site is validated by `build` (zensical build fails on
-# broken config/references). Kept as a no-op so the repo-wide `make test`
-# loop stays uniform.
-test:
+test: build
+	uv run --frozen python -m unittest discover -s scripts -p 'test_*.py'
 
 install: build
 	install -d $(SITE_DEST)
@@ -66,5 +60,5 @@ apk:
 	$(MAKE) package PACKAGER=apk
 
 clean:
-	rm -rf $(STAGE) site .venv docs/skills/mieweb-os.zip
+	rm -rf $(STAGE) site .venv
 	rm -f *.deb *.rpm *.apk

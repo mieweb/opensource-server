@@ -5,24 +5,13 @@ description: Deploy, update, and debug applications on an opensource-server clus
 
 # Deploy to an MIE OpenSource cluster
 
-## Connect
+## Connect to the requested cluster
 
-For os.mieweb.org, run these commands from any directory with Node.js 22.18 or newer:
+Read the **Cluster Manager** link on the homepage the user supplied. Use that HTTPS origin for authentication and API calls. Its hostname can differ from both the homepage and the application's public hostname. If the link points to an unexpected organization, resolve the intended Manager with the operator before signing in.
 
-```sh
-npx mieweb login
-npx mieweb whoami
-```
-
-If `command -v mieweb` finds the installed CLI, use `mieweb login` and `mieweb whoami`. Sign-in opens the browser and saves a credential for that Manager on this machine. If you already have an authenticated MCP connection, start with `get_session`.
-
-For another cluster, open its homepage and verify the **Manager** link. Configure [the alternate Manager](references/manager.md#choose-another-manager) before signing in. The Manager origin, site ID and app domain can differ.
-
-Connect to `<manager>/mcp` over Streamable HTTP using the Manager's Bearer key from the client's secret store. Call `get_session` to verify the account and `list_sites` to choose the site. The [connection check](scripts/check_manager.py) can use a saved CLI login directly. For MIE, run it from the skill directory:
-
-```sh
-uv run --script scripts/check_manager.py https://manager.os.mieweb.org --cli-login
-```
+- **MCP client.** Connect to `<manager-origin>/mcp` using Streamable HTTP. Set `Authorization: Bearer <key>` from the client's secret store using a key issued by that Manager. Call `get_session` to verify the account, then `list_sites` to identify the deployment site.
+- **CLI.** Use the installed `mieweb`, or `npx mieweb` with Node.js 22.18 or newer. Its default Manager serves os.mieweb.org. For another Manager, [set its origin first](references/manager.md#choose-another-manager). Run `mieweb whoami` (or `npx mieweb whoami`). If sign-in is needed, run `mieweb login`, or its `npx` equivalent, then verify again. Browser sign-in completes on the machine running the CLI. For a remote runner, supply a Manager API key through its secret store.
+- **HTTP client.** Read the target Manager's `/api/openapi.json` for its REST paths, operations and authentication requirements. The [Manager reference](references/manager.md) describes the same provisioning steps. The optional [connection check](scripts/check_manager.py) can verify MCP access using a saved CLI login.
 
 ## Select how the application will run
 

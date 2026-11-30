@@ -474,8 +474,22 @@ http {
     }
 
     <%_ /* Serve documentation site statically */ -%>
+    root /opt/opensource-server/mie-opensource-landing/site;
+
+    # Serve raw skill sources as text alongside the rendered HTML guides.
+    location ~ ^/skills/.+\.(md|py|ya?ml)$ {
+      types {
+        text/markdown md;
+        text/plain py yaml yml;
+      }
+      try_files $uri =404;
+    }
+
+    location ~ ^/(skills/|\.well-known/agent-skills/|llms\.txt$) {
+      try_files $uri $uri/ =404;
+    }
+
     location / {
-      root /opt/opensource-server/mie-opensource-landing/site;
       index index.html;
       try_files $uri $uri/ $uri.html /404.html =404;
       open_file_cache max=1000 inactive=20s;

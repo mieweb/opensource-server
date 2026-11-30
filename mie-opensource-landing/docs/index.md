@@ -28,9 +28,12 @@ GitHub Actions CI/CD.
 
     ---
 
-    Give your agent this homepage and the application repository. The deployment skill explains how to connect to the [configured Manager]({{ manager_url }}) through MCP, publish a protected port, and update or debug the application.
+    <!-- Escape the dot in the raw URL so Zensical keeps it out of its .md-to-HTML rewrite. -->
+    Give your agent this homepage and the application repository. Start with the <a href="skills/mieweb-os/SKILL%2Emd">deployment instructions (raw Markdown)</a> to choose a deployment method, connect to this cluster, and verify the application.
 
-    [:octicons-arrow-right-24: Read the deployment skill](skills/mieweb-os/SKILL.md)
+    Cluster Manager: [{{ manager_url }}]({{ manager_url }})
+
+    [:octicons-arrow-right-24: Read the deployment guide in your browser](skills/mieweb-os/SKILL.md)
 
     <a href="skills/mieweb-os.zip" download>Download the installable skill</a>
 

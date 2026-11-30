@@ -14,11 +14,13 @@ Set the verified origin once in the project's `mieweb.jsonc`. For example, if Bi
 
 Then use the same `npx mieweb login` and `npx mieweb whoami` commands from that directory. This keeps both commands on the same instance. The CLI stores browser logins by Manager origin. A CI token supplied through `MIEWEB_OS_TOKEN` takes precedence over a saved login. [CLI quickstart](https://github.com/mieweb/cloud#using-the-mieweb-cli)
 
+From the unpacked skill directory, `uv run --script scripts/check_manager.py <manager-origin> --cli-login` checks the MCP connection with the saved CLI credential. Substitute the verified HTTPS origin. Use `--token-env MIEWEB_OS_TOKEN` instead when the runner's secret store supplies a key.
+
 ## Create a guest and its routes
 
-1. Call `get_session` and `list_sites`. Choose a site the account can use. Call `get_new_container_form(siteId)` for allowed external domains and their IDs. Use `list_containers` filtered by hostname to find any existing guest. Keep output projections narrow. Container responses can include environment values.
+1. Call `get_session` and `list_sites`. Choose a site the account can use. Call `get_new_container_form(siteId)` for allowed external domains and their IDs. Use `list_containers` for the site to check both the guest hostname and the HTTP route you intend to use. A differently named guest can already own the same `externalHostname` and `externalDomainId` pair. Inventory reflects the account's visibility. On a conflict, identify the existing resource and its owner before changing it. Keep output projections narrow. Container responses can include environment values.
 2. Choose an image the target node can pull. Use `get_image_metadata` for the reference and ports. Check the guest architecture and init model. The reviewed metadata resolver selects linux/amd64 from multi-architecture image indexes. A systemd-based MIE base image expects enabled services. The application's web process must listen on the container interface. A Compose file with host bind mounts describes a different runtime. [Image guide](https://os.mieweb.org/users/creating-containers/using-environment-variables/) · [Registry source](https://github.com/mieweb/opensource-server/blob/9356491825733fe118c67e0294b78eb289c44f53/create-a-container/utils/docker-registry.js)
-3. Use the discovered tool input schema to pass the site ID and the request body. The REST equivalent is `POST /api/v1/sites/{siteId}/containers`. Here is an illustrative body; substitute the reviewed image tag and the numeric external domain ID from that site's form. The chosen image must serve HTTP on 8080.
+3. Call `create_container` with the site ID and the request body shown in the target tool's schema. The REST equivalent is `POST /api/v1/sites/{siteId}/containers`. In the example below, substitute the reviewed image tag and the numeric external domain ID from that site's form. The chosen image must serve HTTP on 8080.
 
    ```json
    {

@@ -143,11 +143,15 @@ name = "mie-opensource-landing"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "pyyaml" },
     { name = "zensical" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "zensical" }]
+requires-dist = [
+    { name = "pyyaml" },
+    { name = "zensical" },
+]
 
 [[package]]
 name = "pygments"
