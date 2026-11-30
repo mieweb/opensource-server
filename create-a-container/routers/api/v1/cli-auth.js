@@ -37,6 +37,7 @@ const { generateCsrfToken, asyncHandler, ok, ApiError, jsonErrorHandler } = requ
 const apiKeys = require('../../../resources/apikeys/service');
 
 const router = express.Router();
+router.use(require('./cli-device-auth').router);
 
 // --- one-time authorization codes --------------------------------------------
 // In memory (the Manager is a single Node process), hashed, single use, and

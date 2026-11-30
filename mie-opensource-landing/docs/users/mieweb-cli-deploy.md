@@ -78,7 +78,13 @@ The defaults work for MIE's cluster. To use another installation, set `targets.m
 
 ## Authentication
 
-`login` opens the Manager in your browser. After you confirm, the CLI exchanges a single-use sign-in code for an API key and stores it in `~/.mieweb/os.json` (mode `0600`), keyed by instance. `whoami` shows the active account. `logout` revokes the key and removes it from the cache.
+`login` prints a Manager URL and a short verification code, and tries to open your browser. You can open the URL on your phone or another computer, including when the CLI runs on a remote server over SSH. No localhost listener or SSH port forwarding is needed.
+
+Sign in to Manager, check its address, and compare the code on the approval page with the code in your terminal. Only approve if the codes match and you started this login. This comparison is required even when the link already contains the code. Reject an unexpected request or a code mismatch.
+
+The CLI waits for approval through outbound HTTPS polling, then retrieves an API key using a separate private device credential. The private credential and API key never pass through the browser. The request expires after five minutes; unredeemed, denied, or cancelled requests create no key. Ctrl-C stops waiting and attempts to cancel the request. Manager keeps approved requests available until redemption or expiry, so a brief connection failure does not lose approval. If the CLI cannot save a newly issued key, it attempts to cancel the request and revoke that key. Cancellation after redemption revokes the issued key while Manager retains the request; the CLI stops cancellation cleanup after a successful save.
+
+The key is stored in `~/.mieweb/os.json` (mode `0600`), keyed by instance, so you can stay logged in to several instances at once. `whoami` shows the active account. `logout` revokes the key and removes it from the cache. If Manager does not support device login, update Manager or use an API key through `MIEWEB_OS_TOKEN`.
 
 In CI, supply a [Manager API key](creating-containers/api-keys.md) as the `MIEWEB_OS_TOKEN` secret. It takes precedence over a cached login. Set `MIEWEB_OS_URL` in the job only if you need to override the configured Manager. Keep the key paired with the Manager that issued it.
 
