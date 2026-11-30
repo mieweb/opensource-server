@@ -110,6 +110,20 @@ test('default, wildcard, and landing servers get no accounting hooks', async () 
   assert.doesNotMatch(conf, /mirror \//);
 });
 
+test('docs landing server types Markdown and returns real 404s', async () => {
+  const conf = await render({ externalDomains: [{ name: 'example.com' }] });
+  // The Markdown type sits in the http context next to mime.types, so it adds
+  // to that map; a nested types block would replace it.
+  assert.match(conf, /include\s+\/etc\/nginx\/mime\.types;\s+types \{\s+text\/markdown md;\s+\}/);
+  assert.strictEqual((conf.match(/text\/markdown md;/g) || []).length, 1);
+  const docs = conf.slice(conf.indexOf('server_name example.com;'), conf.indexOf('\nstream {'));
+  assert.match(docs, /charset utf-8;\s+charset_types text\/markdown;/);
+  assert.match(docs, /error_page 404 \/404\.html;/);
+  assert.match(docs, /try_files \$uri \$uri\/ \$uri\.html =404;/);
+  // A /404.html try_files fallback serves the 404 page with status 200.
+  assert.doesNotMatch(docs, /try_files[^;]*\/404\.html/);
+});
+
 const streamService = {
   id: 77,
   internalPort: 22,

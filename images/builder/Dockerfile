@@ -44,7 +44,8 @@ RUN gem install --no-document fpm -v "${FPM_VERSION}"
 COPY . /usr/src/opensource-server
 WORKDIR /usr/src/opensource-server
 
-# Build all packages into ./dist.
+# The docs package renders public Manager links at build time.
+ARG MANAGER_URL
 RUN make deb
 
 # Artifact-only stage.

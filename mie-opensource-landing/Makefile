@@ -18,7 +18,7 @@ help:
 	@echo "  build    build the documentation site (zensical build)"
 	@echo "  install  stage the site into DESTDIR (default /)"
 	@echo "  dev      run the live-reloading docs server (zensical serve)"
-	@echo "  test     run tests (none; the docs site is validated by build)"
+	@echo "  test     verify the published deployment skill"
 	@echo "  deb      build the .deb package"
 	@echo "  rpm      build the .rpm package"
 	@echo "  apk      build the .apk package"
@@ -31,15 +31,15 @@ deps:
 	uv sync --frozen
 
 build: deps
-	uv run --frozen zensical build
+	# Environment-dependent Manager links must be rendered for this installation.
+	uv run --frozen zensical build --clean
+	uv run --frozen python scripts/publish_skill.py
 
 dev: deps
-	uv run zensical serve
+	uv run --frozen python scripts/publish_skill.py --dev
 
-# No test suite; the site is validated by `build` (zensical build fails on
-# broken config/references). Kept as a no-op so the repo-wide `make test`
-# loop stays uniform.
-test:
+test: build
+	uv run --frozen python -m unittest discover -s scripts -p 'test_*.py'
 
 install: build
 	install -d $(SITE_DEST)

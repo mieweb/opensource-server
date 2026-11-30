@@ -6,7 +6,7 @@ Create and manage LXC containers through the web interface.
 
 ## Logging In
 
-Navigate to the web interface and enter your credentials.
+Open [this cluster's Manager]({{ manager_url }}) and sign in.
 
 ![Login Page](img/login-page.png)
 

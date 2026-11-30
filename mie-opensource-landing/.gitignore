@@ -1,5 +1,6 @@
 # MkDocs build output
 site/
+/docs/skills/mieweb-os.zip
 
 # Python
 __pycache__/

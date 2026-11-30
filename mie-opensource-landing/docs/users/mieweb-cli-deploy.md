@@ -1,6 +1,13 @@
 # Deploying with the mieweb CLI
 
-`mieweb deploy --target mieweb` deploys a [`@mieweb/cloud`](https://github.com/mieweb/cloud) app (a Cloudflare-Workers-style app described by `wrangler.jsonc`) to an opensource-server site such as os.mieweb.org. The CLI drives the [`@mieweb/os-cloud-provider`](https://github.com/mieweb/opensource-server/tree/main/packages/os-cloud-provider) package, which creates or updates one container per app through the Manager API.
+With Node.js 22.18 or newer, sign in to MIE's Manager and check your account from any directory:
+
+```sh
+npx mieweb login
+npx mieweb whoami
+```
+
+If `mieweb` is already installed, use `mieweb login` and `mieweb whoami` directly. To deploy, run `npx mieweb deploy` (or `mieweb deploy`) from your [`@mieweb/cloud` application](https://github.com/mieweb/cloud#using-the-mieweb-cli). The CLI includes the OS provider and defaults to `https://manager.os.mieweb.org`. For another cluster, [set its Manager URL](#setup) before signing in.
 
 ## What gets deployed
 
@@ -39,29 +46,22 @@ The container's host key is trusted on first connection and pinned in `~/.mieweb
 
 ## Setup
 
-Install the provider in your app:
-
-```sh
-pnpm add -D @mieweb/os-cloud-provider
-```
-
-Point the `mieweb` target at it in `mieweb.jsonc`:
+The defaults work for MIE's cluster. To use another installation, set `targets.mieweb.instanceUrl` to its Manager HTTPS origin in `mieweb.jsonc`. Run login, whoami and deploy from the directory containing that file so all three use the same Manager. Other deployment settings are optional:
 
 ```jsonc
 {
   "targets": {
     "mieweb": {
-      "provider": "@mieweb/os-cloud-provider",
       // The Manager site to deploy into. Optional: if omitted, deploy uses the
       // only site you can see, or asks (in a terminal) and tells you the value
       // to set here (CLIs that support it save the choice for you).
       // MIEWEB_OS_SITE_ID overrides it.
       "siteId": 1,
-      "instanceUrl": "https://os.mieweb.org",   // optional (default)
+      "instanceUrl": "https://manager.example.org", // this deployment's Manager
       // Everything below is optional.
       "image": "ghcr.io/mieweb/opensource-server/cloud:main", // default: the cloud image of the same release as the provider; set a :<branch>/:sha-<sha> tag to test
       "port": 8787,                  // port the app listens on ($PORT)
-      "domain": "os.mieweb.org",     // external domain (name or id); default: the site's first
+      "domain": "apps.example.org",  // choose an external domain offered by that site
       "externalHostname": "my-app",  // default: wrangler.jsonc `name`
       "authRequired": false,         // put the site's auth proxy in front of the app
       "start": "npm run serve",      // start command (default: `<npm|pnpm|yarn> run start`)
@@ -78,48 +78,15 @@ Point the `mieweb` target at it in `mieweb.jsonc`:
 
 ## Authentication
 
-Either set a token in the environment (CI):
+`login` prints a Manager URL and a short verification code, and tries to open your browser. You can open the URL on your phone or another computer, including when the CLI runs on a remote server over SSH. No localhost listener or SSH port forwarding is needed.
 
-```sh
-export MIEWEB_OS_TOKEN=<API key>          # create one under API Keys in the web UI
-export MIEWEB_OS_URL=https://os.mieweb.org # optional; overrides instanceUrl
-mieweb deploy --target mieweb
-```
+Sign in to Manager, check its address, and compare the code on the approval page with the code in your terminal. Only approve if the codes match and you started this login. This comparison is required even when the link already contains the code. Reject an unexpected request or a code mismatch.
 
-or log in interactively:
+The CLI waits for approval through outbound HTTPS polling, then retrieves an API key using a separate private device credential. The private credential and API key never pass through the browser. The request expires after five minutes; unredeemed, denied, or cancelled requests create no key. Ctrl-C stops waiting and attempts to cancel the request. Manager keeps approved requests available until redemption or expiry, so a brief connection failure does not lose approval. If the CLI cannot save a newly issued key, it attempts to cancel the request and revoke that key. Cancellation after redemption revokes the issued key while Manager retains the request; the CLI stops cancellation cleanup after a successful save.
 
-```sh
-mieweb login --target mieweb [--instance https://os.mieweb.org]
-```
+The key is stored in `~/.mieweb/os.json` (mode `0600`), keyed by instance, so you can stay logged in to several instances at once. `whoami` shows the active account. `logout` revokes the key and removes it from the cache. If Manager does not support device login, update Manager or use an API key through `MIEWEB_OS_TOKEN`.
 
-`login` prints a Manager URL and a short verification code, and tries to open
-your browser. You can open the printed URL on your phone or another computer,
-including when the CLI runs on a remote server over SSH. No localhost listener
-or SSH port forwarding is needed.
-
-Sign in to Manager, check its address, and compare the code on the approval
-page with the code in your terminal. Only approve if the codes match and you
-started this login. This comparison is required even when the link already
-contains the code. Reject an unexpected request or a code mismatch.
-
-The CLI waits for approval through outbound HTTPS polling, then retrieves an
-API key using a separate private device credential. The private credential and
-API key never pass through the browser. The request expires after five minutes;
-unredeemed, denied, or cancelled requests create no key. Ctrl-C stops waiting
-and attempts to cancel the request. Manager keeps approved requests available
-until redemption or expiry, so a brief connection failure does not lose approval.
-If the CLI cannot save a newly issued key, it attempts to cancel the request
-and revoke that key. Cancellation after redemption revokes the issued key while
-Manager retains the request; the CLI stops cancellation cleanup after a
-successful save.
-
-The key is stored in `~/.mieweb/os.json` (mode `0600`), keyed by instance, so you
-can stay logged in to several instances at once. `mieweb logout --target mieweb`
-revokes the key and removes it from that file. `mieweb whoami --target mieweb`
-shows who you are signed in as. If Manager does not support device login,
-update Manager or use an API key through `MIEWEB_OS_TOKEN`.
-
-`MIEWEB_OS_TOKEN` always takes precedence over the stored login.
+In CI, supply a [Manager API key](creating-containers/api-keys.md) as the `MIEWEB_OS_TOKEN` secret. It takes precedence over a cached login. Set `MIEWEB_OS_URL` in the job only if you need to override the configured Manager. Keep the key paired with the Manager that issued it.
 
 ## Environment variables in the container
 
@@ -140,16 +107,16 @@ The MinIO password is generated on the first deploy and reused after that. Varia
 
 | Command | Behavior |
 | --- | --- |
-| `mieweb destroy --target mieweb` | Deletes the container. The `/mnt/data` directory is kept on the site's shared volume storage and reattached when the **same owner** deploys the **same name** to the **same site** again; a different owner gets an empty one. |
-| `mieweb dev --target mieweb` | Not provided by this provider (there's no remote dev mode). Use the local host harness. |
-| `mieweb tail --target mieweb` | Streams the app's logs (`journalctl -u app.service`) over the same SSH connection deploy uses, so the same credentials apply. Shows the last 100 lines and keeps following until Ctrl-C. Options: `-n`/`--lines N`, `--no-follow`, and `--since <time>` (e.g. `-1h`, `"2026-10-01 12:00"`). |
+| `mieweb destroy` | Deletes the container. The `/mnt/data` directory is kept on the site's shared volume storage and reattached when the **same owner** deploys the **same name** to the **same site** again; a different owner gets an empty one. |
+| `mieweb dev` | Runs the Node host harness with the services configured in `targets.mieweb.bindings`. |
+| `mieweb tail` | Streams the app's logs (`journalctl -u app.service`) over the same SSH connection deploy uses, so the same credentials apply. Shows the last 100 lines and keeps following until Ctrl-C. Options: `-n`/`--lines N`, `--no-follow`, and `--since <time>` (e.g. `-1h`, `"2026-10-01 12:00"`). |
 
 ## Testing against a local Manager
 
-`make dev` runs the Manager at `http://localhost:3000` on SQLite with a simulated hypervisor and a seeded `localhost` site (id `1`). Create an API key in its UI, then:
+`make dev` runs the Manager at `http://localhost:3000` on SQLite with a simulated hypervisor and a seeded `localhost` site (id `1`). Supply an API key from this local Manager through `MIEWEB_OS_TOKEN`, then run:
 
 ```sh
-MIEWEB_OS_URL=http://localhost:3000 MIEWEB_OS_TOKEN=<key> mieweb deploy --target mieweb
+MIEWEB_OS_URL=http://localhost:3000 npx mieweb deploy
 ```
 
 The simulated hypervisor has no real SSH endpoint, so set `"sync": false` for this loop. The provider's live test suite (`pnpm test:live` in `packages/os-cloud-provider`) runs the same loop.

@@ -27,5 +27,5 @@ CONTRIBUTOR_WARNING = (
 
 def define_env(env) -> None:
     env.variables["proxmox_url"] = os.environ.get("PROXMOX_URL", DEFAULT_PROXMOX_URL)
-    env.variables["manager_url"] = os.environ.get("MANAGER_URL", DEFAULT_MANAGER_URL)
+    env.variables["manager_url"] = os.environ.get("MANAGER_URL") or DEFAULT_MANAGER_URL
     env.variables["contributor_warning"] = CONTRIBUTOR_WARNING
