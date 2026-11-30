@@ -12,6 +12,12 @@ events {
 
 http {
   include       /etc/nginx/mime.types;
+  <%_ /* mime.types has no Markdown entry. Same-context types blocks add to
+        the included map; a nested (server/location) types block would
+        replace it instead. */ -%>
+  types {
+    text/markdown md;
+  }
   default_type  application/octet-stream;
 
   log_format  main  '$remote_addr - $remote_user [$time_local] "$request" '
@@ -476,22 +482,17 @@ http {
     <%_ /* Serve documentation site statically */ -%>
     root /opt/opensource-server/mie-opensource-landing/site;
 
-    # Serve raw skill sources as text alongside the rendered HTML guides.
-    location ~ ^/skills/.+\.(md|py|ya?ml)$ {
-      types {
-        text/markdown md;
-        text/plain py yaml yml;
-      }
-      try_files $uri =404;
-    }
+    <%_ /* The site is UTF-8. charset_types always includes text/html. */ -%>
+    charset utf-8;
+    charset_types text/markdown;
 
-    location ~ ^/(skills/|\.well-known/agent-skills/|llms\.txt$) {
-      try_files $uri $uri/ =404;
-    }
+    <%_ /* Missing pages get the site's 404 page with a real 404 status.
+          A /404.html try_files fallback would serve it as 200. */ -%>
+    error_page 404 /404.html;
 
     location / {
       index index.html;
-      try_files $uri $uri/ $uri.html /404.html =404;
+      try_files $uri $uri/ $uri.html =404;
       open_file_cache max=1000 inactive=20s;
     }
   }
