@@ -121,11 +121,11 @@ export function ResourceRequestsPage() {
                             <td className="px-5 py-4 font-mono text-xs">{req.hostname}</td>
                             <td className="px-5 py-4">{req.username}</td>
                             <td className="px-5 py-4">
-                              <Badge variant="outline">
+                              <Badge variant="outline" className="whitespace-nowrap">
                                 {RESOURCE_LABELS[req.resourceType] || req.resourceType}
                               </Badge>
                             </td>
-                            <td className="px-5 py-4 font-mono text-xs">
+                            <td className="px-5 py-4 font-mono text-xs whitespace-nowrap">
                               <span className="text-muted-foreground">
                                 {formatResourceValue(req.resourceType, prevValue)}
                               </span>
@@ -239,11 +239,11 @@ export function ResourceRequestsPage() {
                             <td className="px-5 py-4 font-mono text-xs">{req.hostname}</td>
                             <td className="px-5 py-4">{req.username}</td>
                             <td className="px-5 py-4">
-                              <Badge variant="outline">
+                              <Badge variant="outline" className="whitespace-nowrap">
                                 {RESOURCE_LABELS[req.resourceType] || req.resourceType}
                               </Badge>
                             </td>
-                            <td className="px-5 py-4 font-mono text-xs">
+                            <td className="px-5 py-4 font-mono text-xs whitespace-nowrap">
                               <span className="text-muted-foreground">
                                 {formatResourceValue(req.resourceType, prevValue)}
                               </span>
