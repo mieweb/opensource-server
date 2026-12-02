@@ -144,6 +144,13 @@ describe('/api/v1/resource-requests', () => {
         ...ResourceRequest.RESOURCE_DEFAULTS,
         memory: 16384,
       });
+      expect(res.body.data.idleTime).toBe(72);
+    });
+
+    test('returns an approved idleTime of 0 (never)', async () => {
+      await makeRequest({ status: 'approved', resourceType: 'idleTime', value: 0, reviewedAt: new Date() });
+      const res = await as(aliceKey).get(`/effective/${site.id}/web/alice`);
+      expect(res.body.data.idleTime).toBe(0);
     });
 
     test('403 when a non-admin asks about another user', async () => {
@@ -229,6 +236,28 @@ describe('/api/v1/resource-requests', () => {
       await as(aliceKey).post('/', { ...valid(), value: 65536 });
       expect(await reconfigureJobs()).toHaveLength(0);
     });
+
+    describe('idleTime', () => {
+      const idle = (value) => ({ ...valid(), resourceType: 'idleTime', value });
+
+      test.each([1, 24, 72])('auto-approves a shorter-or-equal %i hours', async (value) => {
+        const res = await as(aliceKey).post('/', idle(value));
+        expect(res.status).toBe(201);
+        expect(res.body.data).toMatchObject({ resourceType: 'idleTime', value, status: 'approved' });
+      });
+
+      test.each([73, 720, 0])('leaves a longer or "never" (%i) pending', async (value) => {
+        const res = await as(aliceKey).post('/', idle(value));
+        expect(res.status).toBe(201);
+        expect(res.body.data.status).toBe('pending');
+      });
+
+      test('auto-approval does not enqueue a reconfigure job', async () => {
+        await makeContainer({ containerId: '101' });
+        await as(aliceKey).post('/', idle(8));
+        expect(await reconfigureJobs()).toHaveLength(0);
+      });
+    });
   });
 
   describe('PUT /:id/approve', () => {
@@ -275,6 +304,22 @@ describe('/api/v1/resource-requests', () => {
       expect(jobs.map((j) => j.command)).toEqual([
         `node bin/reconfigure-container.js --container-id=${container.id}`,
       ]);
+    });
+
+    test('approves idleTime without a provisioned container or reconfigure job', async () => {
+      await makeContainer({});
+      const pending = await makeRequest({ resourceType: 'idleTime', value: 0 });
+      const res = await as(adminKey).put(`/${pending.id}/approve`, {});
+      expect(res.status).toBe(200);
+      expect(res.body.data.status).toBe('approved');
+      expect(await reconfigureJobs()).toHaveLength(0);
+    });
+
+    test('approving idleTime for a provisioned container enqueues nothing', async () => {
+      await makeContainer({ containerId: '101' });
+      const pending = await makeRequest({ resourceType: 'idleTime', value: 168 });
+      await as(adminKey).put(`/${pending.id}/approve`, {});
+      expect(await reconfigureJobs()).toHaveLength(0);
     });
   });
 

@@ -583,6 +583,23 @@ components:
         recipient: { type: string }
         source: { type: string, enum: [one-click, admin] }
         createdAt: { type: string, format: date-time }
+    ResourceType:
+      type: string
+      enum: [memory, swap, cpus, rootfs, idleTime]
+    ResourceValue:
+      type: integer
+      minimum: 0
+      description: >-
+        memory/swap in MB, rootfs in GB, cpus as a count, idleTime in hours
+        without proxied access before the container is stopped (0 = never).
+    EffectiveResources:
+      type: object
+      properties:
+        memory: { type: integer }
+        swap: { type: integer }
+        cpus: { type: integer }
+        rootfs: { type: integer }
+        idleTime: { type: integer, description: 'Hours; default 72, 0 = never stop' }
     ResourceRequest:
       type: object
       properties:
@@ -590,8 +607,8 @@ components:
         siteId: { type: integer }
         hostname: { type: string }
         username: { type: string }
-        resourceType: { type: string, enum: [memory, swap, cpus, rootfs] }
-        value: { type: integer, description: 'memory/swap in MB, rootfs in GB, cpus as a count' }
+        resourceType: { $ref: '#/components/schemas/ResourceType' }
+        value: { $ref: '#/components/schemas/ResourceValue' }
         status: { type: string, enum: [pending, approved, denied] }
         comment: { type: string, nullable: true }
         adminComment: { type: string, nullable: true }
@@ -2476,10 +2493,13 @@ paths:
       operationId: create_resource_request
       tags: [Resource Requests]
       summary: >-
-        Request a resource adjustment for a container. Auto-approved (and
-        applied to matching provisioned containers) when the caller is an admin
-        or the value is at or below the default (memory 8192 MB, swap 0 MB,
-        cpus 4, rootfs 50 GB); otherwise left pending for admin review.
+        Request a resource adjustment for a container. Auto-approved when the
+        caller is an admin or the value is at or below the default (memory
+        8192 MB, swap 0 MB, cpus 4, rootfs 50 GB); otherwise left pending for
+        admin review. idleTime is inverted: 1..72 hours auto-approves, while
+        longer values and 0 (never) need review. Approved memory/swap/cpus/
+        rootfs are applied to matching provisioned containers; idleTime is
+        read by the idle sweep and enqueues no reconfigure job.
       requestBody:
         required: true
         content:
@@ -2490,8 +2510,8 @@ paths:
               properties:
                 siteId: { type: integer }
                 hostname: { type: string }
-                resourceType: { type: string, enum: [memory, swap, cpus, rootfs] }
-                value: { type: integer, minimum: 0, description: 'memory/swap in MB, rootfs in GB, cpus as a count' }
+                resourceType: { $ref: '#/components/schemas/ResourceType' }
+                value: { $ref: '#/components/schemas/ResourceValue' }
                 comment: { type: string }
       responses:
         '201':
@@ -2526,13 +2546,13 @@ paths:
           description: Effective resource values
           content:
             application/json:
-              schema: { type: object, properties: { data: { type: object, properties: { memory: { type: integer }, swap: { type: integer }, cpus: { type: integer }, rootfs: { type: integer } } } } }
+              schema: { type: object, properties: { data: { $ref: '#/components/schemas/EffectiveResources' } } }
         '403': { description: 'forbidden — non-admins may only query their own username', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
   /resource-requests/{id}/approve:
     put:
       operationId: approve_resource_request
       tags: [Resource Requests]
-      summary: Approve a pending request and apply it to matching provisioned containers (admin)
+      summary: Approve a pending request and apply it to matching provisioned containers (admin). idleTime needs no provisioned container and enqueues no reconfigure job.
       parameters: [{ in: path, name: id, required: true, schema: { type: integer } }]
       requestBody:
         content:
@@ -2550,7 +2570,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: 'Request already reviewed (code: already_reviewed)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-        '422': { description: 'No provisioned container matches the request (code: container_not_found)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { description: 'No provisioned container matches a memory/swap/cpus/rootfs request (code: container_not_found)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
   /resource-requests/{id}/deny:
     put:
       operationId: deny_resource_request

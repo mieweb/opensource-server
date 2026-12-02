@@ -19,29 +19,8 @@ import { CheckCircle, XCircle, ClipboardList } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { keys, queries } from '@/lib/queries';
 import { FormPageHeader } from '@/components/FormPageHeader';
+import { RESOURCE_DEFAULTS, RESOURCE_LABELS, formatResourceValue } from '@/lib/resources';
 import type { ResourceRequest } from '@/lib/types';
-
-const RESOURCE_LABELS: Record<string, string> = {
-  memory: 'RAM',
-  swap: 'Swap',
-  cpus: 'CPU',
-  rootfs: 'Storage',
-};
-
-const RESOURCE_DEFAULTS: Record<string, number> = {
-  memory: 8192,
-  swap: 0,
-  cpus: 4,
-  rootfs: 50,
-};
-
-function formatValue(type: string, value: number) {
-  if (type === 'memory' || type === 'swap') {
-    return value >= 1024 ? `${(value / 1024).toFixed(1)}GB` : `${value}MB`;
-  }
-  if (type === 'rootfs') return `${value}GB`;
-  return `${value}`;
-}
 
 export function ResourceRequestsPage() {
   const qc = useQueryClient();
@@ -148,11 +127,11 @@ export function ResourceRequestsPage() {
                             </td>
                             <td className="px-5 py-4 font-mono text-xs">
                               <span className="text-muted-foreground">
-                                {formatValue(req.resourceType, prevValue)}
+                                {formatResourceValue(req.resourceType, prevValue)}
                               </span>
                               <span className="mx-1.5">→</span>
                               <span className="font-semibold">
-                                {formatValue(req.resourceType, req.value)}
+                                {formatResourceValue(req.resourceType, req.value)}
                               </span>
                             </td>
                             <td className="max-w-[200px] px-5 py-4 text-muted-foreground">
@@ -266,11 +245,11 @@ export function ResourceRequestsPage() {
                             </td>
                             <td className="px-5 py-4 font-mono text-xs">
                               <span className="text-muted-foreground">
-                                {formatValue(req.resourceType, prevValue)}
+                                {formatResourceValue(req.resourceType, prevValue)}
                               </span>
                               <span className="mx-1.5">→</span>
                               <span className="font-semibold">
-                                {formatValue(req.resourceType, req.value)}
+                                {formatResourceValue(req.resourceType, req.value)}
                               </span>
                             </td>
                             <td className="max-w-[200px] px-5 py-4 text-muted-foreground">
