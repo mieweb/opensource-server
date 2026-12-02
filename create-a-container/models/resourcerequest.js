@@ -3,17 +3,18 @@
 const { Model } = require('sequelize');
 
 /**
- * Default resource values for containers.
- * Requests at or below these values are auto-approved for non-admin users.
+ * Default resource values for containers, keyed by resource type. Per-type
+ * approval and apply rules live in resources/resource-requests/service.js.
  */
 const RESOURCE_DEFAULTS = {
   memory: 8192,   // MB
   swap: 0,        // MB
   cpus: 4,
   rootfs: 50,     // GB
+  idleTime: 72,   // hours without proxied access before an idle stop; 0 = never
 };
 
-const VALID_RESOURCE_TYPES = ['memory', 'swap', 'cpus', 'rootfs'];
+const VALID_RESOURCE_TYPES = Object.keys(RESOURCE_DEFAULTS);
 
 module.exports = (sequelize, DataTypes) => {
   class ResourceRequest extends Model {

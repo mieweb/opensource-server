@@ -481,7 +481,7 @@ export interface AppSettings {
   mailMessageSizeLimitMb: string;
 }
 
-export type ResourceType = 'memory' | 'swap' | 'cpus' | 'rootfs';
+export type ResourceType = 'memory' | 'swap' | 'cpus' | 'rootfs' | 'idleTime';
 
 export interface ResourceRequest {
   id: number;
@@ -506,4 +506,6 @@ export interface EffectiveResources {
   swap: number;
   cpus: number;
   rootfs: number;
+  /** Hours without proxied access before an idle stop; 0 = never. */
+  idleTime: number;
 }

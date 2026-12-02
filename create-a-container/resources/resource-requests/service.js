@@ -4,6 +4,36 @@ const { ApiError } = require('../../middlewares/api');
 
 const { RESOURCE_DEFAULTS } = ResourceRequest;
 
+/** idleTime value that exempts a container from idle shutdown. */
+const IDLE_TIME_NEVER = 0;
+
+// Hypervisor-backed capacity: requesting more than the default needs review,
+// and approval reconfigures the container (so it must already be provisioned).
+const CAPACITY_POLICY = {
+  autoApprove: (value, defaultValue) => value <= defaultValue,
+  reconfigures: true,
+};
+
+/**
+ * How each resource type is reviewed and applied.
+ *   autoApprove(value, default) - may a non-admin skip admin review?
+ *   reconfigures - approval changes hypervisor config: it requires a
+ *                  provisioned container and enqueues reconfigure-container.js.
+ */
+const RESOURCE_POLICIES = {
+  memory: CAPACITY_POLICY,
+  swap: CAPACITY_POLICY,
+  cpus: CAPACITY_POLICY,
+  rootfs: CAPACITY_POLICY,
+  // Inverted: stopping sooner than the default frees resources, so 1..default
+  // is self-service; longer, or 0 (never stop), needs review. Read by the idle
+  // sweep rather than the hypervisor.
+  idleTime: {
+    autoApprove: (value, defaultValue) => value !== IDLE_TIME_NEVER && value <= defaultValue,
+    reconfigures: false,
+  },
+};
+
 // "closed" in the list filter is shorthand for every reviewed status.
 const STATUS_FILTERS = {
   pending: ['pending'],
@@ -12,12 +42,12 @@ const STATUS_FILTERS = {
   closed: ['approved', 'denied'],
 };
 
-/** Admins always auto-approve; others only at or below the default. */
+/** Admins always auto-approve; others per the resource type's policy. */
 function shouldAutoApprove(isAdmin, resourceType, value) {
   if (isAdmin) return true;
-  const defaultValue = RESOURCE_DEFAULTS[resourceType];
-  if (defaultValue === undefined) return false;
-  return value <= defaultValue;
+  const policy = RESOURCE_POLICIES[resourceType];
+  if (!policy) return false;
+  return policy.autoApprove(value, RESOURCE_DEFAULTS[resourceType]);
 }
 
 /** Admins see every request; everyone else only their own. */
@@ -47,10 +77,21 @@ async function getEffectiveResourcesFor(actor, { siteId, hostname, username }) {
 }
 
 /**
- * Enqueue a reconfigure job for each provisioned container with this identity.
- * The job derives the desired resources (defaults + approvals) itself.
+ * Effective idle-shutdown threshold in hours for a container (any object with
+ * siteId/hostname/username, e.g. a Container row). IDLE_TIME_NEVER = exempt.
  */
-async function applyToExistingContainers({ siteId, hostname, username }) {
+async function getIdleTimeHours({ siteId, hostname, username }) {
+  const { idleTime } = await getEffectiveResources(siteId, hostname, username);
+  return idleTime;
+}
+
+/**
+ * Enqueue a reconfigure job for each provisioned container with this identity,
+ * unless the resource type isn't applied by the hypervisor. The job derives
+ * the desired resources (defaults + approvals) itself.
+ */
+async function applyToExistingContainers({ siteId, hostname, username, resourceType }) {
+  if (!RESOURCE_POLICIES[resourceType].reconfigures) return;
   const containers = await repo.findProvisionedContainers(siteId, hostname, username);
   for (const container of containers) {
     await repo.createJob({
@@ -103,13 +144,15 @@ function review(request, actor, status, adminComment) {
 async function approve(actor, id, { adminComment } = {}) {
   const request = await findPending(id);
 
-  const provisioned = await repo.findProvisionedContainers(request.siteId, request.hostname, request.username);
-  if (provisioned.length === 0) {
-    throw new ApiError(
-      422,
-      'container_not_found',
-      `No provisioned container found for '${request.hostname}' : cannot apply resource changes.`,
-    );
+  if (RESOURCE_POLICIES[request.resourceType].reconfigures) {
+    const provisioned = await repo.findProvisionedContainers(request.siteId, request.hostname, request.username);
+    if (provisioned.length === 0) {
+      throw new ApiError(
+        422,
+        'container_not_found',
+        `No provisioned container found for '${request.hostname}' : cannot apply resource changes.`,
+      );
+    }
   }
 
   await review(request, actor, 'approved', adminComment);
@@ -123,11 +166,14 @@ async function deny(actor, id, { adminComment } = {}) {
 }
 
 module.exports = {
+  RESOURCE_POLICIES,
+  IDLE_TIME_NEVER,
   shouldAutoApprove,
   list,
   countPending,
   getEffectiveResources,
   getEffectiveResourcesFor,
+  getIdleTimeHours,
   create,
   approve,
   deny,
