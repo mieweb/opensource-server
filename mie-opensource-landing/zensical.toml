@@ -61,6 +61,7 @@ nav = [
       { "Release Pipeline" = "developers/release-pipeline.md" },
       { "Database Schema" = "developers/database-schema.md" },
       { "Agent" = "developers/agent.md" },
+      { "Idle Shutdown" = "developers/idle-shutdown.md" },
       { "Contributing" = "developers/contributing.md" },
     ] },
   ] },
