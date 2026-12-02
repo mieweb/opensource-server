@@ -24,6 +24,8 @@ interface ResourceValueInputProps {
   presets: readonly number[];
   value: number;
   onChange: (value: number) => void;
+  /** Preset label override; defaults to the value with its unit. */
+  formatValue?: (value: number) => string;
 }
 
 /**
@@ -39,6 +41,7 @@ export function ResourceValueInput({
   presets,
   value,
   onChange,
+  formatValue,
 }: ResourceValueInputProps) {
   const [isCustom, setIsCustom] = useState(() => !presets.includes(value));
 
@@ -50,7 +53,7 @@ export function ResourceValueInput({
   const options = [
     ...presets.map((preset) => ({
       value: String(preset),
-      label: formatPreset(preset, unit),
+      label: formatValue ? formatValue(preset) : formatPreset(preset, unit),
     })),
     { value: CUSTOM_OPTION, label: 'Custom…' },
   ];
