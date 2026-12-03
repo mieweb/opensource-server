@@ -3,6 +3,8 @@ const {
   Model
 } = require('sequelize');
 
+const IDLE_SHUTDOWN_ENABLED = 'idle_shutdown_enabled';
+
 module.exports = (sequelize, DataTypes) => {
   class Setting extends Model {
     /**
@@ -68,6 +70,11 @@ module.exports = (sequelize, DataTypes) => {
       }
       return [];
     }
+
+    /** Whether the idle sweep may stop containers (otherwise it only reports). */
+    static async isIdleShutdownEnabled() {
+      return (await Setting.get(IDLE_SHUTDOWN_ENABLED)) === 'true';
+    }
   }
 
   Setting.init({
@@ -87,6 +94,8 @@ module.exports = (sequelize, DataTypes) => {
     tableName: 'Settings',
     timestamps: true
   });
+
+  Setting.IDLE_SHUTDOWN_ENABLED = IDLE_SHUTDOWN_ENABLED;
 
   return Setting;
 };

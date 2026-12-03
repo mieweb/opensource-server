@@ -533,6 +533,7 @@ components:
         mailSelfManagedSiteId: { type: string, description: 'Site whose externalIp is the mail IP when no agent runs mail (self-managed MTA)' }
         mailDefaultQuotaMb: { type: string, description: 'Mailbox quota for new accounts (default 1024)' }
         mailMessageSizeLimitMb: { type: string, description: 'Postfix message size limit (default 25)' }
+        idleShutdownEnabled: { type: boolean, description: 'When false (default) the hourly idle sweep only reports which containers it would stop. Written only when present; only `true` enables it.' }
     MailAccount:
       type: object
       properties:
