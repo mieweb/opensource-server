@@ -85,6 +85,10 @@ erDiagram
         string ipv4Address UK
         string aiContainer
         boolean nvidiaRequested "default: false"
+        string stoppedReason "idle,manual,null"
+        datetime stoppedAt
+        string stoppedBy
+        datetime startedAt
     }
 
     Services {
@@ -253,7 +257,7 @@ Proxmox VE server within a site. `name` must match Proxmox hostname (unique). `i
 Site agent registered by its check-in (`POST /api/v1/agents`, every 30s). Unique composite index on `(siteId, hostname)`. `services` stores the per-service status reported by the agent (`{ nginx: { state, lastApply }, ... }`); `lastCheckinAt` drives the online/offline health shown on the web client's Agents page. Belongs to Site. See [agent](agent.md).
 
 ### Container
-LXC container on a Proxmox node. Unique composite index on `(nodeId, containerId)`. `hostname`, `macAddress`, `ipv4Address` globally unique. `nvidiaRequested` indicates GPU passthrough was requested — the container is assigned to an NVIDIA-capable node and the nvidia hookscript is attached. Belongs to Node and optionally to a Job.
+LXC container on a Proxmox node. Unique composite index on `(nodeId, containerId)`. `hostname`, `macAddress`, `ipv4Address` globally unique. `nvidiaRequested` indicates GPU passthrough was requested — the container is assigned to an NVIDIA-capable node and the nvidia hookscript is attached. `stoppedReason` (`idle` | `manual`), `stoppedAt` and `stoppedBy` (username, or `system` for the idle sweep) record a manager-initiated stop and are cleared by `markStarted()`; `startedAt` is the last manager start and counts as activity for [idle shutdown](idle-shutdown.md). Belongs to Node and optionally to a Job.
 
 ### Service (STI)
 Base model with `type` discriminator (`http`, `transport`, `dns`). Belongs to Container.

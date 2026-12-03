@@ -44,6 +44,20 @@ Approving a reconfigure-job type requires a provisioned container. `idleTime` ca
 
 API: `/api/v1/resource-requests` (see the OpenAPI spec at `/api/v1/openapi.json`).
 
+## Idle Shutdown
+
+Every hour `idle-sweep.timer` queues a **Jobs** entry running `bin/idle-sweep.js`, which stops running containers with no proxied traffic, manager start or creation within their `idleTime` (see [Resource Requests](#resource-requests)). Stops are recorded on the container (`stoppedReason = idle`); failures are logged in the job and skipped.
+
+The sweep only reports until **Settings → Idle shutdown → Stop idle containers** is enabled ([Settings](../settings.md#idle-shutdown)).
+
+```bash
+cd /opt/opensource-server/create-a-container
+set -a; . /etc/default/container-creator; set +a   # DB settings, as the units load them
+node bin/idle-sweep.js --dry-run     # report now, stop nothing
+node bin/idle-sweep.js --enqueue     # queue a sweep job (what the timer runs)
+systemctl list-timers idle-sweep.timer
+```
+
 ## Volumes
 
 Containers can attach persistent **[volumes](volumes.md)** — bind-mount
