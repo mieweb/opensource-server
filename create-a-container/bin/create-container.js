@@ -563,6 +563,7 @@ async function main() {
     
     // Wait for start to complete
     await client.waitForTask(node.name, startUpid);
+    await container.markStarted();
     console.log('Container started successfully');
     
     // Get MAC address from config

@@ -2,6 +2,13 @@
 const {
   Model
 } = require('sequelize');
+
+/** Why the manager stopped a container (Container.stoppedReason). */
+const STOP_REASONS = Object.freeze({
+  IDLE: 'idle',
+  MANUAL: 'manual',
+});
+
 module.exports = (sequelize, DataTypes) => {
   class Container extends Model {
     /**
@@ -53,6 +60,23 @@ module.exports = (sequelize, DataTypes) => {
      */
     collaboratorNames() {
       return this.collaborators.map((c) => c.username).sort((a, b) => a.localeCompare(b));
+    }
+
+    /**
+     * Record that the manager stopped this container.
+     * @param {string} reason - One of Container.STOP_REASONS
+     * @param {string} by - Username, or 'system' for automated stops
+     */
+    markStopped(reason, by, options = {}) {
+      return this.update({ stoppedReason: reason, stoppedAt: new Date(), stoppedBy: by }, options);
+    }
+
+    /** Record that the manager started this container, clearing any stop state. */
+    markStarted(options = {}) {
+      return this.update(
+        { stoppedReason: null, stoppedAt: null, stoppedBy: null, startedAt: new Date() },
+        options,
+      );
     }
 
     /**
@@ -362,6 +386,27 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.STRING(2000),
       allowNull: true,
       defaultValue: null
+    },
+    // Set when the manager stops the container; cleared by markStarted().
+    stoppedReason: {
+      type: DataTypes.STRING(20),
+      allowNull: true,
+      validate: {
+        isIn: [Object.values(STOP_REASONS)]
+      }
+    },
+    stoppedAt: {
+      type: DataTypes.DATE,
+      allowNull: true
+    },
+    stoppedBy: {
+      type: DataTypes.STRING(255),
+      allowNull: true
+    },
+    // Last manager start; counts as activity for idle shutdown.
+    startedAt: {
+      type: DataTypes.DATE,
+      allowNull: true
     }
   }, {
     sequelize,
@@ -389,5 +434,6 @@ module.exports = (sequelize, DataTypes) => {
       }
     ]
   });
+  Container.STOP_REASONS = STOP_REASONS;
   return Container;
 };
