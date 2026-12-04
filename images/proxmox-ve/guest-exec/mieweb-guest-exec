@@ -17,6 +17,7 @@ import time
 STREAM_LIMIT = 65536
 TIME_LIMIT = 30
 GUEST_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+STOP_SIGNALS = (signal.SIGHUP, signal.SIGTERM)
 
 
 class Failure(Exception):
@@ -70,6 +71,8 @@ def guest_user(request, config, site_domain):
 def run_in_guest(argv):
     # liblxc has already entered the guest namespaces and set uid/gid. No
     # command may start until the node has placed this pid in its job cgroup.
+    for sig in STOP_SIGNALS:
+        signal.signal(sig, signal.SIG_DFL)
     os.closerange(3, os.sysconf("SC_OPEN_MAX"))
     if os.read(0, 1) != b"X":
         return 126
@@ -78,7 +81,17 @@ def run_in_guest(argv):
     except FileNotFoundError:
         return 127
     except OSError:
-        return 126
+        pass
+    return 126
+
+
+@contextlib.contextmanager
+def open_fd(path, flags, *, dir_fd=None):
+    fd = os.open(path, flags, dir_fd=dir_fd)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
 
 
 def pipe(stack):
@@ -87,21 +100,25 @@ def pipe(stack):
             stack.enter_context(os.fdopen(wfd, "wb", buffering=0)))
 
 
-def capture(pid, stdout, stderr, kill_group):
+def capture(pid, stdout, stderr, kill_group, stop_notice):
     buffers = {"stdout": bytearray(), "stderr": bytearray()}
     truncated = {"stdout": False, "stderr": False}
     deadline = time.monotonic() + TIME_LIMIT
     with selectors.DefaultSelector() as watch:
+        watch.register(stop_notice, selectors.EVENT_READ, "stop")
         watch.register(stdout, selectors.EVENT_READ, "stdout")
         watch.register(stderr, selectors.EVENT_READ, "stderr")
         pidfd = os.pidfd_open(pid)
         try:
             watch.register(pidfd, selectors.EVENT_READ, "exit")
-            while watch.get_map():
+            # The stop pipe stays registered while any guest descriptor is open.
+            while len(watch.get_map()) > 1:
                 left = deadline - time.monotonic()
                 if left <= 0:
                     raise Failure("exec_timeout")
                 for key, _ in watch.select(left):
+                    if key.data == "stop":
+                        raise Failure("exec_outcome_unknown")
                     if key.data == "exit":
                         # Once the main process exits, close any inherited
                         # pipes held by background descendants and drain them.
@@ -159,6 +176,20 @@ def execute(request, site_domain):
         import lxc
     vmid = str(request["vmid"])
     with contextlib.ExitStack() as stack:
+        stop_notice, wake = pipe(stack)
+        stopping = False
+
+        def request_stop(signum, frame):
+            # Never unwind attach, descriptor acquisition, or cleanup from a
+            # signal handler. A single byte also wakes a blocked selector.
+            nonlocal stopping
+            if not stopping:
+                stopping = True
+                wake.write(b"X")
+
+        for sig in STOP_SIGNALS:
+            previous = signal.signal(sig, request_stop)
+            stack.callback(signal.signal, sig, previous)
         gate, release = pipe(stack)
         stdout, out_writer = pipe(stack)
         stderr, err_writer = pipe(stack)
@@ -182,6 +213,8 @@ def execute(request, site_domain):
                 if (any(host == 0 for _, host, _ in mapping)
                         or not any(first <= uid < first + count for first, _, count in mapping)):
                     raise Failure("exec_forbidden")
+            if stopping:
+                raise Failure("exec_unavailable")
             pid = guest.attach(run_in_guest, request["argv"], uid=uid, gid=uid, initial_cwd="/",
                                env_policy=lxc.LXC_ATTACH_CLEAR_ENV, stdin=gate, stdout=out_writer, stderr=err_writer)
         if pid <= 0:
@@ -202,16 +235,16 @@ def execute(request, site_domain):
                 job = Path(tempfile.mkdtemp(prefix="mieweb-exec-", dir=Path("/sys/fs/cgroup") / group.lstrip("/")))
                 # Keep descriptors to this cgroup through cleanup, even if the
                 # guest service manager renames its delegated subtree.
-                group_fd = os.open(job, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                stack.callback(os.close, group_fd)
-                kill_group = os.open("cgroup.kill", os.O_WRONLY, dir_fd=group_fd)
-                stack.callback(os.close, kill_group)
+                group_fd = stack.enter_context(open_fd(job, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+                kill_group = stack.enter_context(open_fd("cgroup.kill", os.O_WRONLY, dir_fd=group_fd))
                 with os.fdopen(os.open("cgroup.procs", os.O_WRONLY, dir_fd=group_fd), "w") as members:
                     members.write(str(pid))
+                if stopping:
+                    raise Failure("exec_unavailable")
                 started = True
                 release.write(b"X")
                 release.close()
-                return capture(pid, stdout, stderr, kill_group)
+                return capture(pid, stdout, stderr, kill_group, stop_notice)
             finally:
                 release.close()
                 cleanup(pid, job, kill_group)

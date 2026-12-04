@@ -1,8 +1,11 @@
 """Acceptance checks inside the disposable Linux fixture created by lxc.sh."""
 import base64
+import contextlib
 import json
 import os
 from pathlib import Path
+import select
+import signal
 import subprocess
 import time
 import unittest
@@ -13,14 +16,16 @@ GUEST = {
     "macAddress": "02:00:00:00:15:41", "owner": "fixture",
 }
 ROOTFS = Path("/var/lib/lxc/1541/rootfs")
+RUNNER = ["/usr/local/sbin/mieweb-guest-exec", "1"]
+RUNNER_ENV = {**os.environ, "SSH_ORIGINAL_COMMAND": "mieweb-guest-exec"}
 
 
 def execute(argv, site_domain="site1.test", **guest):
     request = {**GUEST, **guest, "argv": argv}
     reply = subprocess.run(
-        ["/usr/local/sbin/mieweb-guest-exec", "1", site_domain],
+        [*RUNNER, site_domain],
         input=json.dumps(request), text=True, capture_output=True, check=True,
-        timeout=45, env={**os.environ, "SSH_ORIGINAL_COMMAND": "mieweb-guest-exec"},
+        timeout=45, env=RUNNER_ENV,
     )
     return json.loads(reply.stdout)
 
@@ -87,6 +92,45 @@ class GuestExecTests(unittest.TestCase):
                 time.sleep(max(0, delay / 1000 + 1 - (time.monotonic() - start)))
                 self.assertFalse(marker.exists())
                 self.assertFalse(list(Path("/sys/fs/cgroup").rglob("mieweb-exec-*")))
+
+    def test_termination_reaps_main_and_detached_child(self):
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            with self.subTest(signal=sig.name), contextlib.ExitStack() as stack:
+                marker = f"/tmp/ready-{sig.name}"
+                ready = ROOTFS / marker.lstrip("/")
+                child = f"require('fs').writeFileSync({json.dumps(marker)}, 'ready'); setInterval(() => {{}}, 60000)"
+                parent = ("require('child_process').spawn(process.execPath, ['-e', "
+                          + json.dumps(child) + "], {detached:true, stdio:'ignore'}).unref();"
+                          + "setInterval(() => {}, 60000)")
+                cgroups = Path("/sys/fs/cgroup")
+                existing = set(cgroups.rglob("mieweb-exec-*"))
+                runner = stack.enter_context(subprocess.Popen(
+                    [*RUNNER, "site1.test"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True, env=RUNNER_ENV,
+                ))
+                with runner.stdin:
+                    json.dump({**GUEST, "argv": ["node", "-e", parent]}, runner.stdin)
+
+                deadline = time.monotonic() + 5
+                while not ready.exists() and runner.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(ready.exists(), "Detached guest child did not start")
+                groups = list(set(cgroups.rglob("mieweb-exec-*")) - existing)
+                self.assertEqual(len(groups), 1)
+                pids = (groups[0] / "cgroup.procs").read_text().split()
+                self.assertEqual(len(pids), 2)
+                pidfds = []
+                for pid in pids:
+                    fd = os.pidfd_open(int(pid))
+                    stack.callback(os.close, fd)
+                    pidfds.append(fd)
+
+                runner.send_signal(sig)
+                status = runner.wait(timeout=5)
+                self.assertCountEqual(select.select(pidfds, [], [], 0)[0], pidfds, "Guest process survived")
+                self.assertFalse(groups[0].exists(), "Exec cgroup survived")
+                self.assertEqual(status, 0)
+                self.assertEqual(json.load(runner.stdout), {"error": "exec_outcome_unknown"})
 
 
 if __name__ == "__main__":
