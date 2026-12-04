@@ -37,7 +37,7 @@ Proxmox applies a `cmode` change to a running container only after it restarts. 
 | Output | First 64 KiB of stdout and stderr each, reported separately with truncation flags |
 | Exit status | Returned as-is. A nonzero exit is still HTTP 200. Killed by a signal: 128 + signal number. |
 | Arguments | At most 128 arguments and 16 KiB in total, no NUL bytes |
-| Background processes | When the command returns, plain `&` jobs receive SIGHUP. Processes started with `setsid`, `nohup` or a service manager keep running. |
+| Background processes | When the command returns, plain `&` jobs receive SIGHUP. Processes started with `setsid`, `nohup` or a service manager keep running. Their stdout and stderr stay attached to the command's capture files, which are deleted after the exec but keep using disk while written to, so redirect a long-running process's output (for example `nohup app >/var/log/app.log 2>&1 &`) or start it with a service manager. |
 | Concurrency | One command per container at a time, across all Manager processes (`exec_busy`). If the outcome is unknown (the connection dropped after the command was sent), or the Manager process died, the container stays busy until the claim expires after 150 seconds. |
 | Audit | Manager logs the caller, container, timing and outcome. Arguments and output are not logged. |
 
