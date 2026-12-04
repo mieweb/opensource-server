@@ -16,7 +16,7 @@ import { State } from './state';
 import { getPrimaryIpv4, getServiceState, findMissingBinaries, disconnectSystemBus } from './system';
 import { checkin } from './api';
 import { services, GROUP_BINARIES, applyService, type ManagedService } from './apply';
-import { mailServices, ensureMailProvisioned, syncMailUnits, stopMailUnitsIfRunning, gcMailboxes, missingMailHelper } from './mail';
+import { mailServices, ensureMailProvisioned, syncMailUnits, stopMailUnitsIfRunning, gcMailboxes, missingMailHelper, postsrsdRequired } from './mail';
 import { reconcileVolumes } from './volumes';
 import { log } from './log';
 import type { CheckinRequest, ServiceStatus, SiteConfig } from './types';
@@ -71,7 +71,8 @@ async function syncMailLifecycle(cfg: AgentConfig, config: SiteConfig, state: St
   try {
     if (cfg.services.includes('mail')) {
       const result = await syncMailUnits(config, state.mailManaged, cfg);
-      const postsrsdReady = result.postsrsdAvailable && state.lastApply.postsrsd !== 'failure';
+      const postsrsdReady = !postsrsdRequired(config)
+        || (result.postsrsdAvailable && state.lastApply.postsrsd !== 'failure');
       if (postsrsdReady && state.postsrsdUnavailable && config.mail?.hostname) {
         const postfix = mailServices.find((service) => service.unit === 'postfix');
         if (!postfix || await applyService(postfix, config, cfg) === 'failure') {
@@ -134,8 +135,10 @@ async function main(): Promise<void> {
     if (cfg.services.includes('mail') && result.config.mail) {
       ensureMailProvisioned(cfg);
     }
-    if (cfg.services.includes('mail') && result.config.mail?.hostname) {
+    if (cfg.services.includes('mail') && postsrsdRequired(result.config)) {
       state.postsrsdUnavailable = (await getServiceState('postsrsd')) !== 'active';
+    } else {
+      state.postsrsdUnavailable = false;
     }
     for (const svc of enabledServices(cfg)) {
       const options = svc.unit === 'postfix' && state.postsrsdUnavailable ? { disableSrs: true } : undefined;

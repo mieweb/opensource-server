@@ -223,3 +223,22 @@ test('postfix render disables SRS maps when postsrsd is unavailable', async () =
   const main = files.find((file) => file.dest === '/etc/postfix/main.cf').content;
   assert.doesNotMatch(main, /sender_canonical_maps|recipient_canonical_maps/);
 });
+
+test('postsrsd config and Postfix SRS maps are omitted when postsrsd is not installed', async () => {
+  const system = require('../dist/system.js');
+  const originalFindMissing = system.findMissingBinaries;
+  system.findMissingBinaries = () => ['postsrsd'];
+
+  try {
+    const { mailServices } = require('../dist/mail.js');
+    const agent = { stateDir: '/var/lib/opensource-agent' };
+    const postfix = mailServices.find((service) => service.unit === 'postfix');
+    const postsrsd = mailServices.find((service) => service.unit === 'postsrsd');
+    const files = await postfix.render({ mail: context.mail }, agent);
+    const main = files.find((file) => file.dest === '/etc/postfix/main.cf').content;
+    assert.doesNotMatch(main, /sender_canonical_maps|recipient_canonical_maps/);
+    assert.strictEqual(await postsrsd.render({ mail: context.mail }, agent), null);
+  } finally {
+    system.findMissingBinaries = originalFindMissing;
+  }
+});

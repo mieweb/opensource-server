@@ -22,7 +22,7 @@ const TEMPLATES_DIR = path.join(__dirname, '..', 'templates');
 export const GROUP_BINARIES: Record<ServiceGroup, string[]> = {
   nginx: ['nginx'],
   dnsmasq: ['dnsmasq'],
-  mail: ['postfix', 'dovecot', 'opendkim', 'postsrsd'],
+  mail: ['postfix', 'dovecot', 'opendkim'],
 };
 
 interface RenderedFile {
