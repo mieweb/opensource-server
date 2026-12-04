@@ -65,7 +65,7 @@ describe('POST container exec', () => {
     });
     const log = audit.mock.calls[0][0];
     expect(JSON.parse(log)).toMatchObject({
-      event: 'container.exec', caller: owner.uid, siteId: site.id, containerId: box.id,
+      event: 'container.exec', callerUidNumber: owner.uidNumber, siteId: site.id, containerId: box.id,
       startedAt: expect.any(String), durationMs: expect.any(Number), outcome: 'exited', exitCode: 0,
     });
     for (const secret of ['secret=', result.stdout, result.stderr, ownerKey]) expect(log).not.toContain(secret);

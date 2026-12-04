@@ -448,13 +448,18 @@ router.post('/:id/exec', asyncHandler(async (req, res) => {
   const siteId = Number(req.params.siteId);
   const containerId = Number(req.params.id);
   const audit = {
-    event: 'container.exec', caller: req.session.user,
+    event: 'container.exec', callerUidNumber: null,
     siteId: Number.isSafeInteger(siteId) ? siteId : null,
     containerId: Number.isSafeInteger(containerId) ? containerId : null,
     startedAt: new Date(started).toISOString(),
   };
   res.set('Cache-Control', 'no-store');
   try {
+    // Look up only the stable numerical account ID for the audit record.
+    // A bearer-authenticated session also holds the credential's ORM record.
+    const caller = await User.findOne({ where: { uid: req.session.user }, attributes: ['uidNumber'], raw: true });
+    if (!Number.isSafeInteger(caller?.uidNumber)) throw new ApiError(403, 'forbidden', 'Unknown Manager account');
+    audit.callerUidNumber = caller.uidNumber;
     if (![req.params.siteId, req.params.id].every(id => /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)))) {
       throw new ApiError(400, 'invalid_request', 'Site and container IDs must be positive integers');
     }
