@@ -47,7 +47,8 @@ The Manager is not installed by hand in production. It ships as:
 - distribution **packages** built from this directory with `make deb`, `make rpm`,
   or `make apk` (via [fpm](https://fpm.readthedocs.io/)), which install the app
   under `/opt/opensource-server/create-a-container` and register the
-  `container-creator` and `job-runner` systemd services.
+  `container-creator` and `job-runner` systemd services and the hourly
+  `idle-sweep` timer ([idle shutdown](../mie-opensource-landing/docs/developers/idle-shutdown.md)).
   The package depends
   on `opensource-mcp` — the [MCP server](../manager-control-program/) as its
   own package — and the Manager reverse-proxies `/mcp` to its service

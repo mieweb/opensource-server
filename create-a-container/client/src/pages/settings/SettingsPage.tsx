@@ -10,6 +10,7 @@ import {
   Input,
   PageHeader,
   Spinner,
+  Switch,
   Table,
   TableBody,
   TableCell,
@@ -48,6 +49,7 @@ const schema = z.object({
   mailSelfManagedSiteId: z.string().regex(/^\d*$/, 'Must be a site id'),
   mailDefaultQuotaMb: z.string().regex(/^\d*$/, 'Must be a whole number of MB'),
   mailMessageSizeLimitMb: z.string().regex(/^\d*$/, 'Must be a whole number of MB'),
+  idleShutdownEnabled: z.boolean(),
 }).refine((v) => !v.mailRelayhost.trim() || !!v.mailSpfInclude.trim(), {
   path: ['mailSpfInclude'],
   message: 'Required when a relayhost is set — SPF must delegate to the relay',
@@ -59,7 +61,7 @@ export function SettingsPage() {
   const toast = useToast();
   const { data, isLoading, error } = useQuery({ queryKey: keys.settings(), queryFn: queries.getSettings });
 
-  const { register, handleSubmit, reset, control, formState, setValue } = useForm<FormData>({
+  const { register, handleSubmit, reset, control, formState, setValue, watch } = useForm<FormData>({
     resolver: zodResolver(schema),
     defaultValues: {
       smtpUrl: '',
@@ -79,6 +81,7 @@ export function SettingsPage() {
       mailSelfManagedSiteId: '',
       mailDefaultQuotaMb: '',
       mailMessageSizeLimitMb: '',
+      idleShutdownEnabled: false,
     },
   });
   const { fields, append, remove } = useFieldArray({ control, name: 'defaultContainerEnvVars' });
@@ -299,6 +302,16 @@ export function SettingsPage() {
             error={formState.errors.usagePsiProbeLimit?.message}
             hasError={!!formState.errors.usagePsiProbeLimit}
             {...register('usagePsiProbeLimit')}
+          />
+        </section>
+
+        <section className="grid gap-4">
+          <h2 className="text-lg font-semibold">Idle shutdown</h2>
+          <Switch
+            label="Stop idle containers"
+            description="Hourly, stop running containers with no proxied traffic for longer than their idle shutdown time (default 72 hours). When off, the sweep job only reports what it would stop."
+            checked={watch('idleShutdownEnabled')}
+            onCheckedChange={(c) => setValue('idleShutdownEnabled', c, { shouldDirty: true })}
           />
         </section>
 

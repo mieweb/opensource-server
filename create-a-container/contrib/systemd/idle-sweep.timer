@@ -1,0 +1,10 @@
+[Unit]
+Description=Queue an idle container sweep every hour
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

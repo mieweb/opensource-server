@@ -32,6 +32,7 @@ const KEYS = [
   'mail_self_managed_site_id',
   'mail_default_quota_mb',
   'mail_message_size_limit_mb',
+  Setting.IDLE_SHUTDOWN_ENABLED,
 ];
 
 router.get(
@@ -62,6 +63,7 @@ router.get(
       mailSelfManagedSiteId: settings.mail_self_managed_site_id || '',
       mailDefaultQuotaMb: settings.mail_default_quota_mb || '',
       mailMessageSizeLimitMb: settings.mail_message_size_limit_mb || '',
+      idleShutdownEnabled: settings[Setting.IDLE_SHUTDOWN_ENABLED] === 'true',
     });
   }),
 );
@@ -87,6 +89,7 @@ router.put(
       mailSelfManagedSiteId,
       mailDefaultQuotaMb,
       mailMessageSizeLimitMb,
+      idleShutdownEnabled,
     } = req.body || {};
 
     // A relayhost sends from the relay's IPs, so SPF must delegate to it.
@@ -147,6 +150,8 @@ router.put(
     await setIfProvided('mail_self_managed_site_id', mailSelfManagedSiteId, positiveIntOrEmpty);
     await setIfProvided('mail_default_quota_mb', mailDefaultQuotaMb, positiveIntOrEmpty);
     await setIfProvided('mail_message_size_limit_mb', mailMessageSizeLimitMb, positiveIntOrEmpty);
+    // Off unless explicitly true, so a typo can't start stopping containers.
+    await setIfProvided(Setting.IDLE_SHUTDOWN_ENABLED, idleShutdownEnabled, (v) => (v === true ? 'true' : 'false'));
 
     return ok(res, { saved: true });
   }),

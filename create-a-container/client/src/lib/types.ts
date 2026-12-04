@@ -479,6 +479,8 @@ export interface AppSettings {
   mailSelfManagedSiteId: string;
   mailDefaultQuotaMb: string;
   mailMessageSizeLimitMb: string;
+  /** When false, the hourly idle sweep only reports what it would stop. */
+  idleShutdownEnabled: boolean;
 }
 
 export type ResourceType = 'memory' | 'swap' | 'cpus' | 'rootfs' | 'idleTime';

@@ -102,6 +102,8 @@ install: build
 	$(INSTALL) -d $(UNIT_DIR)
 	$(INSTALL_DATA) contrib/systemd/container-creator.service $(UNIT_DIR)/
 	$(INSTALL_DATA) contrib/systemd/job-runner.service $(UNIT_DIR)/
+	$(INSTALL_DATA) contrib/systemd/idle-sweep.service $(UNIT_DIR)/
+	$(INSTALL_DATA) contrib/systemd/idle-sweep.timer $(UNIT_DIR)/
 	$(INSTALL) -d $(DESTDIR)/etc/logrotate.d
 	$(INSTALL_DATA) contrib/opensource-server.logrotate $(DESTDIR)/etc/logrotate.d/opensource-server
 

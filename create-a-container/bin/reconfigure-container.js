@@ -199,6 +199,7 @@ async function main() {
     console.log('Starting container...');
     const startUpid = await client.startLxc(node.name, vmid);
     await client.waitForTask(node.name, startUpid, 2000, 60000);
+    await container.markStarted();
     console.log('Container started');
 
     const macAddress = await client.getLxcMacAddress(node.name, vmid);

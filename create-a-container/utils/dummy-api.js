@@ -353,13 +353,15 @@ class DummyApi {
     const { Container } = require('../models');
     const containers = await Container.findAll({
       where: { nodeId: this.node.id, containerId: { [require('sequelize').Op.ne]: null } },
-      attributes: ['containerId', 'hostname', 'username'],
+      attributes: ['containerId', 'hostname', 'username', 'stoppedAt'],
     });
     return containers.map((c) => ({
       vmid: c.containerId,
       name: c.hostname,
       type: 'lxc',
-      status: 'running',
+      // No persistent run state per process; a manager stop (stoppedAt) is
+      // the only durable signal, so mirror it.
+      status: c.stoppedAt ? 'stopped' : 'running',
       node: this.node.name || 'dummy',
       // Real nodes tag containers with their owner (see bin/create-container.js);
       // mirror that so owner attribution (utils/usage-sample.js) works in dev.

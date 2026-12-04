@@ -1,0 +1,14 @@
+[Unit]
+Description=Queue an idle container sweep for the job-runner
+After=container-creator-init.service
+Wants=container-creator-init.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/opensource-server/create-a-container
+# Only inserts a Job row; job-runner.service runs bin/idle-sweep.js so its
+# output lands in the Jobs UI. Skips if a sweep is already pending/running.
+ExecStart=/usr/bin/node /opt/opensource-server/create-a-container/bin/idle-sweep.js --enqueue
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/default/container-creator

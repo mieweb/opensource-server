@@ -25,6 +25,10 @@ Display a one-line announcement to all users at the top of the app — useful fo
 - Stored per deployment in the database; no redeploy or restart needed.
 - Leave empty to hide the banner.
 
+## Idle Shutdown
+
+**Stop idle containers** (off by default). The `idle-sweep.timer` queues a sweep job every hour; while this is off the job only reports which containers it *would* stop. Review a few sweep jobs under **Jobs** before turning it on. See [Containers — Idle Shutdown](core-concepts/containers.md#idle-shutdown).
+
 ## Authentication
 
 The Manager authenticates users with internal username/password by default. To delegate authentication (and MFA) to an external identity provider, configure single sign-on — see [OIDC Single Sign-On](oidc.md). When OIDC is enabled, internal password login and self-registration are disabled.
