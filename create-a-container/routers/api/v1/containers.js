@@ -416,8 +416,9 @@ async function loadContainerForSession(siteId, containerId, session, { requireMa
 // Only these node outcomes may cross the API boundary. Transport exceptions can
 // contain request bodies, credentials, or guest output.
 const execErrors = new Map([
-  ['exec_forbidden', [403, 'Execution is not permitted for this guest']],
   ['exec_unavailable', [501, 'Guest execution is unavailable on this node']],
+  ['exec_busy', [409, 'Another command is running in this guest']],
+  ['exec_restart_required', [409, 'Restart the guest to enable command execution']],
   ['guest_not_running', [409, 'The guest is not running']],
   ['guest_identity_mismatch', [409, 'The running guest identity could not be verified']],
   ['exec_timeout', [504, 'Guest execution timed out']],
@@ -469,16 +470,14 @@ router.post('/:id/exec', asyncHandler(async (req, res) => {
     if (container.node.nodeType !== 'proxmox') throw new ApiError(501, 'exec_unavailable', 'Guest execution is unavailable on this node');
     if (!container.containerId) throw new ApiError(409, 'guest_not_running', 'The guest has not been provisioned');
     const vmid = Number(container.containerId);
-    if (!/^[1-9]\d*$/.test(container.containerId) || !Number.isSafeInteger(vmid) ||
-        !container.hostname || !container.macAddress) {
+    if (!/^[1-9]\d*$/.test(container.containerId) || !Number.isSafeInteger(vmid)) {
       throw new ApiError(409, 'guest_identity_mismatch', 'The guest identity is incomplete');
     }
-    // The runner checks the live hostname, MAC and running state on the owning
-    // node immediately before starting the process. No guest address is accepted
-    // from the caller and this operation is never retried.
+    // executeGuest checks the live hostname and running state through the
+    // node's API immediately before opening the guest console. No guest
+    // address is accepted from the caller and this operation is never retried.
     const result = await executeGuest({
-      siteId, containerId, nodeName: container.node.name, vmid,
-      hostname: container.hostname, macAddress: container.macAddress, owner: container.username, argv,
+      node: container.node, vmid, hostname: container.hostname, argv,
     }).catch(err => {
       const code = execErrors.has(err?.code) ? err.code : 'exec_outcome_unknown';
       const [status, message] = execErrors.get(code);

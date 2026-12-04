@@ -1,0 +1,264 @@
+// Runs one command in a Proxmox LXC guest through the Proxmox API alone.
+//
+// With `cmode: shell`, the guest console opened by termproxy is a root shell
+// (`lxc-attach`) with no login. A one-line bootstrap switches that terminal to
+// raw mode and replaces the login shell with a non-interactive `sh -s`. A
+// POSIX wrapper then runs the command, collecting stdout and stderr in files,
+// and prints the result hex-encoded between markers that contain a
+// per-request nonce. See docs/admins/guest-exec.md.
+const crypto = require('node:crypto');
+
+const TIME_LIMIT_SECONDS = 30;
+const STREAM_LIMIT = 64 * 1024;
+const FIRST_OUTPUT_WAIT_MS = 1_000;
+const BOOTSTRAP_TIMEOUT_MS = 10_000;
+const BOOTSTRAP_RETRY_MS = 2_000;
+const RESULT_TIMEOUT_MS = (TIME_LIMIT_SECONDS + 10) * 1_000;
+// Both streams hex-encoded by od, plus terminal noise before the bootstrap.
+const MAX_OUTPUT = 1024 * 1024;
+// pveproxy rejects client frames over 128 KiB.
+const INPUT_CHUNK = 4096;
+
+// Proxmox runs one shared `dtach` console session per guest, so commands on
+// the same guest would interleave. This only serializes within one process.
+const busyGuests = new Set();
+
+function failure(code) {
+  return Object.assign(new Error(code), { code });
+}
+
+/**
+ * Quote one argument for sh. dtach treats ^\ (0x1c) as its detach key, so that
+ * byte is produced inside the guest by printf instead of being typed.
+ */
+function quoteArg(arg) {
+  return `'${arg.replace(/'/g, `'\\''`).replace(/\x1c/g, `'"$(printf '\\034')"'`)}'`;
+}
+
+/**
+ * Typed into the guest root's login shell. Raw mode stops echo, line
+ * editing, control-character handling and CR/LF translation. The \111 escape
+ * keeps an echoed copy of this line from matching the ready marker. The line
+ * is safe to repeat: a copy read by `sh -s` does the same thing again.
+ */
+function bootstrapLine(nonce) {
+  return 'stty -echo -icanon -iexten -isig -ixon -icrnl -inlcr -igncr -istrip -opost min 1 time 0; '
+    + `printf 'M\\111EWEB-READY-%s\\n' ${nonce}; exec /bin/sh -s 2>/dev/null\r`;
+}
+
+/**
+ * The script read by `sh -s`. The command's stdin must be /dev/null because
+ * the shell reads this script from the terminal. Exiting the shell ends the
+ * console session; the resulting SIGHUP stops plain background jobs while
+ * processes that detached on purpose (setsid, nohup) keep running.
+ */
+function wrapperScript(nonce, argv) {
+  const fail = `{ printf '\\nMIEWEB-ERROR-${nonce}\\n'; exit 1; }`;
+  return [
+    `d=/tmp/.mieweb-exec-${nonce}`,
+    'umask 077',
+    `mkdir "$d" || ${fail}`,
+    `cd / || ${fail}`,
+    `${argv.map(quoteArg).join(' ')} </dev/null >"$d/o" 2>"$d/e" &`,
+    'p=$!',
+    `( sleep ${TIME_LIMIT_SECONDS}; : >"$d/t"; kill -s KILL "$p" ) </dev/null >/dev/null 2>&1 &`,
+    'w=$!',
+    'wait "$p"; rc=$?',
+    'kill -s KILL "$w" 2>/dev/null',
+    't=0; [ -e "$d/t" ] && t=1',
+    `printf '\\nMIEWEB-BEGIN-${nonce} %s %s %s %s\\n' "$rc" "$t" $(wc -c <"$d/o") $(wc -c <"$d/e")`,
+    `dd if="$d/o" bs=${STREAM_LIMIT} count=1 2>/dev/null | od -A n -t x1 -v`,
+    `printf 'MIEWEB-SPLIT-${nonce}\\n'`,
+    `dd if="$d/e" bs=${STREAM_LIMIT} count=1 2>/dev/null | od -A n -t x1 -v`,
+    `printf 'MIEWEB-END-${nonce}\\n'`,
+    'rm -rf "$d"',
+    'exit "$rc"',
+    '',
+  ].join('\n');
+}
+
+function decodeStream(hex, size) {
+  const digits = hex.replace(/\s+/g, '');
+  const bytes = Buffer.from(digits, 'hex');
+  if (digits.length !== bytes.length * 2 || bytes.length !== Math.min(size, STREAM_LIMIT)) {
+    throw failure('exec_outcome_unknown');
+  }
+  return bytes.toString('base64');
+}
+
+/**
+ * Find the wrapper's result in the console output.
+ * @returns {null | {error: string} | {timedOut: boolean, result: object}}
+ *   null while the result is incomplete
+ */
+function parseResult(output, nonce) {
+  const match = output.match(new RegExp(
+    `MIEWEB-ERROR-${nonce}\\n|MIEWEB-BEGIN-${nonce} (\\d+) ([01]) (\\d+) (\\d+)\\n`
+    + `([0-9a-f\\s]*)MIEWEB-SPLIT-${nonce}\\n([0-9a-f\\s]*)MIEWEB-END-${nonce}\\n`,
+  ));
+  if (!match) return null;
+  if (match[1] === undefined) return { error: 'exec_unavailable' };
+  const [, exitCode, timedOut, stdoutSize, stderrSize, stdout, stderr] = match;
+  return {
+    timedOut: timedOut === '1',
+    result: {
+      stdout: decodeStream(stdout, Number(stdoutSize)),
+      stderr: decodeStream(stderr, Number(stderrSize)),
+      exitCode: Number(exitCode),
+      stdoutTruncated: Number(stdoutSize) > STREAM_LIMIT,
+      stderrTruncated: Number(stderrSize) > STREAM_LIMIT,
+    },
+  };
+}
+
+/** A termproxy console session: accumulates output and frames input. */
+class Terminal {
+  constructor(socket) {
+    this.socket = socket;
+    this.output = '';
+    this.closed = false;
+    this.waiters = new Set();
+    socket.on('message', (data) => {
+      this.output += Buffer.from(data).toString('latin1');
+      if (this.output.length > MAX_OUTPUT) socket.terminate();
+      this.notify();
+    });
+    socket.on('close', () => { this.closed = true; this.notify(); });
+    // A close event always follows an error.
+    socket.on('error', () => {});
+  }
+
+  notify() {
+    for (const waiter of this.waiters) waiter();
+  }
+
+  /** Resolve with predicate(output) once truthy. Reject on close or timeout. */
+  until(predicate, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const finish = (err, value) => {
+        clearTimeout(timer);
+        this.waiters.delete(check);
+        if (err) reject(err); else resolve(value);
+      };
+      const check = () => {
+        let value;
+        try { value = predicate(this.output); } catch (err) { return finish(err); }
+        if (value) finish(null, value);
+        else if (this.closed) finish(failure('termclosed'));
+      };
+      const timer = setTimeout(() => finish(failure('termtimeout')), Math.max(timeoutMs, 0));
+      this.waiters.add(check);
+      check();
+    });
+  }
+
+  opened() {
+    if (this.socket.readyState === this.socket.OPEN) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      this.socket.once('open', resolve);
+      this.socket.once('close', () => reject(failure('termclosed')));
+    });
+  }
+
+  write(text) {
+    const bytes = Buffer.from(text);
+    for (let at = 0; at < bytes.length; at += INPUT_CHUNK) {
+      const part = bytes.subarray(at, at + INPUT_CHUNK);
+      this.socket.send(Buffer.concat([Buffer.from(`0:${part.length}:`), part]));
+    }
+  }
+
+  close() {
+    this.socket.terminate();
+  }
+}
+
+/**
+ * Check the guest before opening its console. A guest that isn't in shell
+ * console mode yet is switched; the change takes effect at its next start.
+ */
+async function prepareGuest(client, nodeName, vmid, hostname) {
+  const config = await client.lxcConfig(nodeName, vmid, { current: true });
+  if (config.hostname !== hostname) throw failure('guest_identity_mismatch');
+  const shellMode = config.cmode === 'shell';
+  if (!shellMode) await client.updateLxcConfig(nodeName, vmid, { cmode: 'shell' });
+  const { status } = await client.getLxcStatus(nodeName, vmid);
+  if (status !== 'running') throw failure('guest_not_running');
+  if (!shellMode) {
+    const current = await client.lxcConfig(nodeName, vmid, { current: true });
+    if (current.cmode !== 'shell') throw failure('exec_restart_required');
+  }
+}
+
+async function openConsole(client, nodeName, vmid) {
+  const { user, ticket, port } = await client.lxcTermproxy(nodeName, vmid);
+  const term = new Terminal(client.openLxcTermSocket(nodeName, vmid, { port, ticket }));
+  try {
+    await term.opened();
+    term.socket.send(Buffer.from(`${user}:${ticket}\n`));
+    await term.until(out => out.startsWith('OK'), BOOTSTRAP_TIMEOUT_MS);
+    return term;
+  } catch (err) {
+    term.close();
+    throw err;
+  }
+}
+
+async function bootstrap(term, nonce) {
+  const deadline = Date.now() + BOOTSTRAP_TIMEOUT_MS;
+  // Typed-ahead input can be discarded while lxc-attach sets up the guest
+  // terminal, so give the shell a moment to start and resend until ready.
+  await term.until(out => out.length > 2, FIRST_OUTPUT_WAIT_MS).catch(() => {});
+  for (;;) {
+    term.write(bootstrapLine(nonce));
+    try {
+      return await term.until(out => out.includes(`MIEWEB-READY-${nonce}\n`),
+        Math.min(BOOTSTRAP_RETRY_MS, deadline - Date.now()));
+    } catch (err) {
+      if (term.closed || Date.now() >= deadline) throw err;
+    }
+  }
+}
+
+/**
+ * Run argv as root in a running Proxmox guest.
+ * @param {object} request
+ * @param {object} request.node - Node model instance (proxmox)
+ * @param {number} request.vmid
+ * @param {string} request.hostname - Expected guest hostname
+ * @param {string[]} request.argv
+ * @returns {Promise<{stdout: string, stderr: string, exitCode: number,
+ *   stdoutTruncated: boolean, stderrTruncated: boolean}>} base64 streams
+ * @throws {Error} with `code`: exec_busy, exec_unavailable, guest_not_running,
+ *   guest_identity_mismatch, exec_restart_required, exec_timeout or
+ *   exec_outcome_unknown. Never retried: the command may have run.
+ */
+async function executeGuest({ node, vmid, hostname, argv }) {
+  const guest = `${node.id}/${vmid}`;
+  if (busyGuests.has(guest)) throw failure('exec_busy');
+  busyGuests.add(guest);
+  let term;
+  let dispatched = false;
+  try {
+    const client = await node.api();
+    await prepareGuest(client, node.name, vmid, hostname);
+    const nonce = crypto.randomBytes(16).toString('hex');
+    term = await openConsole(client, node.name, vmid);
+    await bootstrap(term, nonce);
+    term.write(wrapperScript(nonce, argv));
+    dispatched = true;
+    const outcome = await term.until(out => parseResult(out, nonce), RESULT_TIMEOUT_MS);
+    if (outcome.error) throw failure(outcome.error);
+    if (outcome.timedOut) throw failure('exec_timeout');
+    return outcome.result;
+  } catch (err) {
+    if (['exec_unavailable', 'guest_not_running', 'guest_identity_mismatch',
+      'exec_restart_required', 'exec_timeout', 'exec_outcome_unknown'].includes(err.code)) throw err;
+    throw failure(dispatched ? 'exec_outcome_unknown' : 'exec_unavailable');
+  } finally {
+    term?.close();
+    busyGuests.delete(guest);
+  }
+}
+
+module.exports = { executeGuest, quoteArg, bootstrapLine, wrapperScript, parseResult };

@@ -1,0 +1,179 @@
+const { spawn } = require('node:child_process');
+const WebSocket = require('ws');
+const { executeGuest, wrapperScript, parseResult } = require('../guest-exec');
+
+const NONCE = '0123456789abcdef0123456789abcdef';
+
+/** Feed a script to a real sh and return its output (latin1). */
+function runSh(script) {
+  return new Promise((resolve, reject) => {
+    const sh = spawn('/bin/sh', ['-s'], { stdio: ['pipe', 'pipe', 'ignore'] });
+    let out = '';
+    sh.stdout.on('data', (chunk) => { out += chunk.toString('latin1'); });
+    sh.on('error', reject);
+    sh.on('close', () => resolve(out));
+    sh.stdin.end(script);
+  });
+}
+
+const decode = (b64) => Buffer.from(b64, 'base64');
+
+describe('wrapperScript', () => {
+  test('keeps literal arguments, separate binary streams and the exit code', async () => {
+    const tricky = ["it's", '', 'a b', '$HOME *', 'tab\there', 'fs\x1csep', '🦊', 'line\nbreak'];
+    const script = 'printf "%s|" "$@"; printf "\\000\\377" >&2; exit 23';
+    const out = await runSh(wrapperScript(NONCE, ['sh', '-c', script, 'argv0', ...tricky]));
+    const { timedOut, result } = parseResult(out, NONCE);
+    expect(timedOut).toBe(false);
+    expect(result.exitCode).toBe(23);
+    expect(decode(result.stdout).toString()).toBe(tricky.map((a) => `${a}|`).join(''));
+    expect(decode(result.stderr)).toEqual(Buffer.from([0, 255]));
+    expect(result.stdoutTruncated).toBe(false);
+  });
+
+  test('truncates each stream at 64 KiB and reports the truncation', async () => {
+    const out = await runSh(wrapperScript(NONCE, ['dd', 'if=/dev/zero', 'bs=1024', 'count=70']));
+    const { result } = parseResult(out, NONCE);
+    expect(decode(result.stdout)).toHaveLength(65536);
+    expect(result.stdoutTruncated).toBe(true);
+    expect(result.stderrTruncated).toBe(false);
+  });
+
+  test('reports a missing executable as exit 127', async () => {
+    const { result } = parseResult(await runSh(wrapperScript(NONCE, ['mieweb-no-such-command'])), NONCE);
+    expect(result.exitCode).toBe(127);
+  });
+});
+
+describe('parseResult', () => {
+  test('waits for a complete result and ignores markers with another nonce', () => {
+    expect(parseResult('MIEWEB-BEGIN-other 0 0 0 0\nMIEWEB-SPLIT-other\nMIEWEB-END-other\n', NONCE)).toBeNull();
+    expect(parseResult(`\nMIEWEB-BEGIN-${NONCE} 0 0 2 0\n 68 69\n`, NONCE)).toBeNull();
+    expect(parseResult(`MIEWEB-ERROR-${NONCE}\n`, NONCE)).toEqual({ error: 'exec_unavailable' });
+  });
+
+  test('rejects output that does not match the reported size', () => {
+    const out = `\nMIEWEB-BEGIN-${NONCE} 0 0 3 0\n 68 69\nMIEWEB-SPLIT-${NONCE}\nMIEWEB-END-${NONCE}\n`;
+    expect(() => parseResult(out, NONCE)).toThrow('exec_outcome_unknown');
+  });
+});
+
+/**
+ * Emulates Proxmox termproxy: checks the `<user>:<ticket>\n` line, replies OK,
+ * then unframes `0:<len>:<bytes>` input into a shell standing in for the
+ * guest's console. Output is relayed unframed.
+ */
+function fakeTermproxy({ onInput } = {}) {
+  const server = new WebSocket.Server({ port: 0, host: '127.0.0.1' });
+  server.on('connection', (socket) => {
+    let shell;
+    let pending = Buffer.alloc(0);
+    socket.on('message', (data) => {
+      pending = Buffer.concat([pending, data]);
+      if (!shell) {
+        const newline = pending.indexOf('\n');
+        if (newline < 0) return;
+        if (pending.subarray(0, newline).toString() !== 'root@pam:TICKET') return socket.close();
+        pending = pending.subarray(newline + 1);
+        shell = spawn('/bin/sh', [], { stdio: ['pipe', 'pipe', 'pipe'] });
+        shell.stdout.on('data', (chunk) => socket.send(chunk));
+        shell.stderr.on('data', (chunk) => socket.send(chunk));
+        shell.on('close', () => socket.close());
+        socket.on('close', () => shell.kill('SIGKILL'));
+        socket.send('OK');
+      }
+      for (;;) {
+        const match = /^0:(\d+):/.exec(pending.toString('latin1', 0, 32));
+        if (!match || pending.length < match[0].length + Number(match[1])) return;
+        const bytes = pending.subarray(match[0].length, match[0].length + Number(match[1]));
+        pending = pending.subarray(match[0].length + bytes.length);
+        if (onInput?.(bytes, socket) === false) return;
+        // A cooked terminal turns the Enter key (CR) into a newline.
+        shell.stdin.write(Buffer.from(bytes.toString('latin1').replace(/\r/g, '\n'), 'latin1'));
+      }
+    });
+  });
+  return new Promise((resolve) => server.on('listening', () => resolve(server)));
+}
+
+function fakeNode(server, config = {}) {
+  const client = {
+    lxcConfig: jest.fn(async () => ({ hostname: 'web', cmode: 'shell', ...config })),
+    updateLxcConfig: jest.fn(async () => {}),
+    getLxcStatus: jest.fn(async () => ({ status: config.status ?? 'running' })),
+    lxcTermproxy: jest.fn(async () => ({ user: 'root@pam', ticket: 'TICKET', port: server.address().port })),
+    openLxcTermSocket: (node, vmid, { port }) => new WebSocket(`ws://127.0.0.1:${port}`),
+  };
+  return { client, node: { id: 1, name: 'pve1', api: async () => client } };
+}
+
+describe('executeGuest', () => {
+  let server;
+  afterEach(() => new Promise((resolve) => server.close(resolve)));
+
+  test('runs a command through the termproxy console', async () => {
+    server = await fakeTermproxy();
+    const { node } = fakeNode(server);
+    const result = await executeGuest({
+      node, vmid: 701, hostname: 'web', argv: ['sh', '-c', 'printf out; printf err >&2; exit 3'],
+    });
+    expect(result).toEqual({
+      stdout: Buffer.from('out').toString('base64'), stderr: Buffer.from('err').toString('base64'),
+      exitCode: 3, stdoutTruncated: false, stderrTruncated: false,
+    });
+  });
+
+  test('refuses a guest whose hostname does not match', async () => {
+    server = await fakeTermproxy();
+    const { node, client } = fakeNode(server, { hostname: 'other' });
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'] }))
+      .rejects.toMatchObject({ code: 'guest_identity_mismatch' });
+    expect(client.lxcTermproxy).not.toHaveBeenCalled();
+  });
+
+  test('switches a running guest to shell mode and asks for a restart', async () => {
+    server = await fakeTermproxy();
+    const { node, client } = fakeNode(server, { cmode: undefined });
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'] }))
+      .rejects.toMatchObject({ code: 'exec_restart_required' });
+    expect(client.updateLxcConfig).toHaveBeenCalledWith('pve1', 701, { cmode: 'shell' });
+    expect(client.lxcTermproxy).not.toHaveBeenCalled();
+  });
+
+  test('refuses a stopped guest', async () => {
+    server = await fakeTermproxy();
+    const { node } = fakeNode(server, { status: 'stopped' });
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'] }))
+      .rejects.toMatchObject({ code: 'guest_not_running' });
+  });
+
+  test('runs one command per guest at a time', async () => {
+    server = await fakeTermproxy();
+    const { node } = fakeNode(server);
+    const first = executeGuest({ node, vmid: 701, hostname: 'web', argv: ['sleep', '1'] });
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'] }))
+      .rejects.toMatchObject({ code: 'exec_busy' });
+    await expect(first).resolves.toMatchObject({ exitCode: 0 });
+  });
+
+  test('reports an unknown outcome when the console drops after dispatch', async () => {
+    server = await fakeTermproxy({
+      onInput: (bytes, socket) => {
+        if (!bytes.includes('MIEWEB-BEGIN')) return true;
+        socket.terminate();
+        return false;
+      },
+    });
+    const { node } = fakeNode(server);
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'] }))
+      .rejects.toMatchObject({ code: 'exec_outcome_unknown' });
+  });
+
+  test('reports the console as unavailable when the ticket is refused', async () => {
+    server = await fakeTermproxy();
+    const { node, client } = fakeNode(server);
+    client.lxcTermproxy.mockResolvedValue({ user: 'root@pam', ticket: 'WRONG', port: server.address().port });
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'] }))
+      .rejects.toMatchObject({ code: 'exec_unavailable' });
+  });
+});

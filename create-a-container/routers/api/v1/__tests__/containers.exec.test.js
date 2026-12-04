@@ -60,8 +60,7 @@ describe('POST container exec', () => {
     expect(res.body).toEqual({ data: result });
     expect(executeGuest).toHaveBeenCalledTimes(1);
     expect(executeGuest).toHaveBeenCalledWith({
-      siteId: site.id, containerId: box.id, nodeName: node.name, vmid: 701,
-      hostname: box.hostname, macAddress: box.macAddress, owner: owner.uid, argv: args,
+      node: expect.objectContaining({ id: node.id, name: node.name }), vmid: 701, hostname: box.hostname, argv: args,
     });
     const log = audit.mock.calls[0][0];
     expect(JSON.parse(log)).toMatchObject({
@@ -104,7 +103,7 @@ describe('POST container exec', () => {
   test('rejects unprovisioned guests, missing identities and unsupported nodes', async () => {
     const pending = await Container.create({ siteId: site.id, nodeId: node.id, username: owner.uid, hostname: 'pending' });
     expect((await post({ argv }, { guest: pending.id })).body.error.code).toBe('guest_not_running');
-    await pending.update({ containerId: '710' });
+    await pending.update({ containerId: '0710' });
     expect((await post({ argv }, { guest: pending.id })).body.error.code).toBe('guest_identity_mismatch');
     const dummy = await Node.create({ siteId: site.id, name: 'dummy1', nodeType: 'dummy' });
     await pending.update({ nodeId: dummy.id });
@@ -113,9 +112,10 @@ describe('POST container exec', () => {
   });
 
   test.each([
-    ['exec_forbidden', 403], ['guest_not_running', 409], ['guest_identity_mismatch', 409], ['exec_unavailable', 501],
+    ['exec_busy', 409], ['exec_restart_required', 409], ['guest_not_running', 409],
+    ['guest_identity_mismatch', 409], ['exec_unavailable', 501],
     ['exec_timeout', 504], ['exec_outcome_unknown', 502], ['ECONNRESET', 502],
-  ])('maps runner failure %s without logging or returning raw diagnostics', async (code, status) => {
+  ])('maps backend failure %s without logging or returning raw diagnostics', async (code, status) => {
     executeGuest.mockRejectedValue(Object.assign(new Error('private diagnostic'), { code }));
     const res = await post({ argv });
     expect(res.status).toBe(status);

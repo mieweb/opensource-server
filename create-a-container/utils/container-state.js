@@ -137,6 +137,9 @@ function computeDesiredState({
     searchdomain: site.internalDomain,
     onboot: 1,
     tags: container.username,
+    // Makes the Proxmox console a root shell without a login prompt, which
+    // guest exec (utils/guest-exec.js) drives through the termproxy API.
+    cmode: 'shell',
     hookscript: container.nvidiaRequested ? NVIDIA_HOOKSCRIPT : null,
     env: deleted.includes('env') ? null : envConfig.env ?? null,
     entrypoint: deleted.includes('entrypoint') ? null : envConfig.entrypoint ?? null,
@@ -188,8 +191,8 @@ async function buildDesiredState(container, node, site, { volumes = [] } = {}) {
  * which are applied in later steps of the create job).
  */
 function toLxcConfig(desired) {
-  const { cores, memory, swap, features, net0, searchdomain, onboot, tags } = desired.config;
-  return { cores, memory, swap, features, net0, searchdomain, onboot, tags };
+  const { cores, memory, swap, features, net0, searchdomain, onboot, tags, cmode } = desired.config;
+  return { cores, memory, swap, features, net0, searchdomain, onboot, tags, cmode };
 }
 
 /**
