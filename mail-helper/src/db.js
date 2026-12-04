@@ -49,10 +49,39 @@ class Db {
     };
   }
 
-  async isSuppressed(sender, recipient) {
+  /** Resolve a recipient through local forwarding aliases to delivery targets. */
+  async resolveRecipients(recipient) {
     const { rows } = await this.pool.query(
-      'SELECT 1 AS hit FROM mail_suppressions_v WHERE sender = $1 AND recipient = $2',
-      [String(sender).toLowerCase(), String(recipient).toLowerCase()],
+      `WITH RECURSIVE delivery_recipients(address) AS (
+        SELECT $1
+        UNION
+        SELECT f.destination
+        FROM mail_forwards_v f
+        JOIN delivery_recipients r ON f.source = r.address
+      )
+      SELECT DISTINCT r.address AS recipient
+      FROM delivery_recipients r
+      WHERE NOT EXISTS (
+        SELECT 1 FROM mail_forwards_v f
+        WHERE f.source = r.address AND f.destination <> f.source
+      )
+      OR EXISTS (
+        SELECT 1 FROM mail_forwards_v f
+        WHERE f.source = r.address AND f.destination = f.source
+      )`,
+      [String(recipient).toLowerCase()],
+    );
+    return rows.map((row) => String(row.recipient).toLowerCase());
+  }
+
+  async isSuppressed(sender, recipient) {
+    const recipients = [...new Set((Array.isArray(recipient) ? recipient : [recipient])
+      .map((address) => String(address).toLowerCase()))];
+    if (recipients.length === 0) return false;
+    const recipientParams = recipients.map((_, index) => `$${index + 2}`).join(', ');
+    const { rows } = await this.pool.query(
+      `SELECT 1 AS hit FROM mail_suppressions_v WHERE sender = $1 AND recipient IN (${recipientParams})`,
+      [String(sender).toLowerCase(), ...recipients],
     );
     return rows.length > 0;
   }

@@ -27,7 +27,8 @@ async function rcptDecision(db, sender, recipient) {
   if (!sender) return { action: 'reject', message: '5.7.1 Envelope sender required' };
   if (!recipient) return { action: 'continue' };
   try {
-    if (await db.isSuppressed(sender, recipient)) {
+    const deliveryRecipients = await db.resolveRecipients(recipient);
+    if (await db.isSuppressed(sender, deliveryRecipients)) {
       return { action: 'reject', message: `5.7.1 Recipient has unsubscribed from ${sender}` };
     }
     return { action: 'continue' };
@@ -48,7 +49,10 @@ async function unsubscribeHeaders({ db, unsubscribe }, sender, recipients) {
   if (!activeKey || !unsubscribe.baseUrl || recipients.length !== 1) return [];
   const account = await db.getSender(sender);
   if (!account || !account.unsubscribeHeaders) return [];
-  const token = createUnsubscribeToken({ accountId: account.accountId, recipient: recipients[0] }, activeKey);
+  const deliveryRecipients = await db.resolveRecipients(recipients[0]);
+  if (deliveryRecipients.length !== 1) return [];
+  const [recipient] = deliveryRecipients;
+  const token = createUnsubscribeToken({ accountId: account.accountId, recipient }, activeKey);
   return [
     { name: 'List-Unsubscribe', value: `<${unsubscribe.baseUrl}/u/${token}>` },
     { name: 'List-Unsubscribe-Post', value: 'List-Unsubscribe=One-Click' },
