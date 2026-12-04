@@ -25,6 +25,7 @@ const {
 const { parseDockerRef, getImageConfig, extractImageMetadata } = require('../../../utils/docker-registry');
 const { manageDnsRecords } = require('../../../utils/cloudflare-dns');
 const { deleteVirtualMachine, withNetbox } = require('../../../utils/netbox');
+const { executeGuest } = require('../../../utils/guest-exec');
 const {
   computeContainerStatus,
   computeContainerStatuses,
@@ -411,6 +412,89 @@ async function loadContainerForSession(siteId, containerId, session, { requireMa
   }
   return { site, container };
 }
+
+// Only these node outcomes may cross the API boundary. Transport exceptions can
+// contain request bodies, credentials, or guest output.
+const execErrors = new Map([
+  ['exec_forbidden', [403, 'Execution is not permitted for this guest']],
+  ['exec_unavailable', [501, 'Guest execution is unavailable on this node']],
+  ['guest_not_running', [409, 'The guest is not running']],
+  ['guest_identity_mismatch', [409, 'The running guest identity could not be verified']],
+  ['exec_timeout', [504, 'Guest execution timed out']],
+  ['exec_outcome_unknown', [502, 'The guest command outcome is unknown']],
+]);
+
+function readExecArgs(req) {
+  if (!req.is('application/json')) throw new ApiError(415, 'invalid_request', 'Expected application/json');
+  const argv = req.body?.argv;
+  if (!Array.isArray(argv) || !argv.length || argv.length > 128 || Object.keys(req.body).length !== 1) {
+    throw new ApiError(400, 'invalid_request', 'Expected an argv array containing 1 to 128 strings');
+  }
+  let bytes = 0;
+  for (const arg of argv) {
+    if (typeof arg !== 'string' || /[\u0000\uD800-\uDFFF]/u.test(arg)) {
+      throw new ApiError(400, 'invalid_request', 'Each argument must be valid Unicode without NUL');
+    }
+    bytes += Buffer.byteLength(arg) + 1;
+  }
+  if (!argv[0] || bytes > 16384) {
+    throw new ApiError(400, 'invalid_request', 'Expected a nonempty executable and at most 16384 bytes of arguments');
+  }
+  return argv;
+}
+
+router.post('/:id/exec', asyncHandler(async (req, res) => {
+  const started = Date.now();
+  const siteId = Number(req.params.siteId);
+  const containerId = Number(req.params.id);
+  const audit = {
+    event: 'container.exec', callerUidNumber: null,
+    siteId: Number.isSafeInteger(siteId) ? siteId : null,
+    containerId: Number.isSafeInteger(containerId) ? containerId : null,
+    startedAt: new Date(started).toISOString(),
+  };
+  res.set('Cache-Control', 'no-store');
+  try {
+    // Look up only the stable numerical account ID for the audit record.
+    // A bearer-authenticated session also holds the credential's ORM record.
+    const caller = await User.findOne({ where: { uid: req.session.user }, attributes: ['uidNumber'], raw: true });
+    if (!Number.isSafeInteger(caller?.uidNumber)) throw new ApiError(403, 'forbidden', 'Unknown Manager account');
+    audit.callerUidNumber = caller.uidNumber;
+    if (![req.params.siteId, req.params.id].every(id => /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)))) {
+      throw new ApiError(400, 'invalid_request', 'Site and container IDs must be positive integers');
+    }
+    const { site, container } = await loadContainerForSession(siteId, containerId, req.session, { requireManage: true });
+    if (container.siteId !== site.id) throw new ApiError(404, 'not_found', 'Container not found');
+    const argv = readExecArgs(req);
+    if (container.node.nodeType !== 'proxmox') throw new ApiError(501, 'exec_unavailable', 'Guest execution is unavailable on this node');
+    if (!container.containerId) throw new ApiError(409, 'guest_not_running', 'The guest has not been provisioned');
+    const vmid = Number(container.containerId);
+    if (!/^[1-9]\d*$/.test(container.containerId) || !Number.isSafeInteger(vmid) ||
+        !container.hostname || !container.macAddress) {
+      throw new ApiError(409, 'guest_identity_mismatch', 'The guest identity is incomplete');
+    }
+    // The runner checks the live hostname, MAC and running state on the owning
+    // node immediately before starting the process. No guest address is accepted
+    // from the caller and this operation is never retried.
+    const result = await executeGuest({
+      siteId, containerId, nodeName: container.node.name, vmid,
+      hostname: container.hostname, macAddress: container.macAddress, owner: container.username, argv,
+    }).catch(err => {
+      const code = execErrors.has(err?.code) ? err.code : 'exec_outcome_unknown';
+      const [status, message] = execErrors.get(code);
+      throw new ApiError(status, code, message);
+    });
+    audit.outcome = 'exited';
+    audit.exitCode = result.exitCode;
+    return ok(res, result);
+  } catch (err) {
+    const safe = err instanceof ApiError ? err : new ApiError(500, 'internal_error', 'Internal server error');
+    audit.outcome = safe.code;
+    throw safe;
+  } finally {
+    console.info(JSON.stringify({ ...audit, durationMs: Date.now() - started }));
+  }
+}));
 
 /**
  * Whether an insert failure means a collaborator username has no matching

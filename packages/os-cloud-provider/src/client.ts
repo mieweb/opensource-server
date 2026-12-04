@@ -78,7 +78,7 @@ export class ManagerClient {
    */
   async call<R extends { data?: unknown; error?: unknown; response: Response }>(
     request: (api: ManagerApi) => Promise<R>,
-    opts: { auth?: boolean } = {},
+    opts: { auth?: boolean; preserveForbidden?: boolean } = {},
   ): Promise<Envelope<NonNullable<R['data']>>> {
     if (opts.auth !== false && !this.token) throw this.authError();
     let result: R;
@@ -94,7 +94,7 @@ export class ManagerClient {
     }
     const { response } = result;
     const where = `${new URL(response.url || this.instanceUrl).pathname}`;
-    if (response.status === 401 || response.status === 403) throw this.authError();
+    if (response.status === 401 || (response.status === 403 && !opts.preserveForbidden)) throw this.authError();
     if (!response.ok) {
       const body = result.error as { error?: { code?: string; message?: string } } | string | undefined;
       const e = typeof body === 'object' ? body?.error : undefined;

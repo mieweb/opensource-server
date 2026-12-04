@@ -11,6 +11,9 @@ on:
       - 'packages/os-cloud-provider/**'
       - 'create-a-container/openapi.v1.yaml'
       - 'create-a-container/app.js'
+      - 'create-a-container/routers/api/v1/containers.js'
+      - 'create-a-container/routers/api/v1/__tests__/containers.exec.test.js'
+      - 'create-a-container/utils/guest-exec.js'
       - 'create-a-container/routers/api/v1/cli*auth*.js'
       - 'create-a-container/routers/api/v1/__tests__/cli*auth*.test.js'
       - 'create-a-container/package*.json'
@@ -22,6 +25,9 @@ on:
       - 'packages/os-cloud-provider/**'
       - 'create-a-container/openapi.v1.yaml'
       - 'create-a-container/app.js'
+      - 'create-a-container/routers/api/v1/containers.js'
+      - 'create-a-container/routers/api/v1/__tests__/containers.exec.test.js'
+      - 'create-a-container/utils/guest-exec.js'
       - 'create-a-container/routers/api/v1/cli*auth*.js'
       - 'create-a-container/routers/api/v1/__tests__/cli*auth*.test.js'
       - 'create-a-container/package*.json'
@@ -59,7 +65,7 @@ jobs:
       - run: pnpm build
 
       - run: npm ci --prefix ../../create-a-container
-      - run: npm test --prefix ../../create-a-container -- --runInBand --testPathPatterns='cli-(device-)?auth\.test\.js$'
+      - run: npm test --prefix ../../create-a-container -- --runInBand --testPathPatterns='(cli-(device-)?auth|containers\.exec)\.test\.js$'
       - run: pnpm test:auth-integration
       - run: npm ci --prefix ../../agent
       - run: node --test ../../agent/test/nginx-template.test.js

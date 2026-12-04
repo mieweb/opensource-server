@@ -329,7 +329,7 @@ export interface ProviderDeps {
   sshRetryDelayMs?: number;
 }
 
-async function clientFor(ctx: DeployContext, deps: ProviderDeps, instanceUrl: string): Promise<ManagerClient> {
+export async function clientFor(ctx: DeployContext, deps: ProviderDeps, instanceUrl: string): Promise<ManagerClient> {
   const tok = await resolveToken(deps.env, instanceUrl);
   return new ManagerClient({ instanceUrl, token: tok?.token ?? null, target: ctx.target, signal: ctx.signal, fetch: deps.fetch });
 }

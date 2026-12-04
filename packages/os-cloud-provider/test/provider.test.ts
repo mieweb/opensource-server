@@ -7,6 +7,7 @@ import { AuthError } from '@mieweb/deploy-contract';
 import type { DeployContext, ProviderEnv } from '@mieweb/deploy-contract';
 import { runProviderConformance } from '@mieweb/deploy-contract/testkit';
 import { createProvider, type ProviderOptions } from '../src/index.ts';
+import { writeCredential } from '../src/credentials.ts';
 import { SshError, type SshTarget } from '../src/ssh.ts';
 import { FakeManager } from './fake-manager.ts';
 import { FakeShell } from './fake-shell.ts';
@@ -121,6 +122,62 @@ describe('contract', () => {
     assert.equal(p.supports('cloudflare'), false);
     assert.equal(p.dev, undefined);
     assert.equal(typeof p.tail, 'function');
+  });
+});
+
+describe('exec', () => {
+  const argv = ['tool', 'two words', '', '$literal', '--site'];
+  const request = { siteId: 7, containerId: 12, argv };
+  const result = {
+    stdout: '/wA=', stderr: 'ZXJy', exitCode: 17, stdoutTruncated: true, stderrTruncated: false,
+  };
+
+  test('sends one authenticated POST to the specified guest and preserves arguments, bytes and status', async () => {
+    const h = harness({ targetConfig: { instanceUrl: fake.url, siteId: 1 } });
+    const credentialEnv = { MIEWEB_OS_CREDENTIALS: join(appRoot, 'creds.json') };
+    await writeCredential(credentialEnv, fake.url, {
+      token: TOKEN, apiKeyId: 'test', savedAt: new Date().toISOString(),
+    });
+    const calls: Request[] = [];
+    const p = provider({ ...credentialEnv, MIEWEB_OS_TOKEN: undefined, MIEWEB_OS_URL: undefined }, {
+      fetch: async (input) => {
+        calls.push(new Request(input));
+        return Response.json({ data: result });
+      },
+    });
+    const output = await p.exec(h.ctx, request);
+    assert.equal(calls.length, 1);
+    const [call] = calls as [Request];
+    assert.equal(call.method, 'POST');
+    assert.equal(call.url, `${fake.url}/api/v1/sites/7/containers/12/exec`);
+    assert.equal(call.headers.get('authorization'), `Bearer ${TOKEN}`);
+    assert.deepEqual(await call.json(), { argv });
+    assert.deepEqual(output, { ...result, stdout: Buffer.from([255, 0]), stderr: Buffer.from('err') });
+    assert.deepEqual(h.logs, []);
+    assert.deepEqual(sessions, []);
+  });
+
+  test('preserves a guest permission denial', async () => {
+    const p = provider({}, { fetch: async () => Response.json({
+      error: { code: 'forbidden', message: 'Container owner required' },
+    }, { status: 403 }) });
+    await assert.rejects(p.exec(harness().ctx, request), { name: 'ManagerApiError', status: 403, code: 'forbidden' });
+  });
+
+  test('reports an unknown outcome on a dropped connection and never replays the command', async () => {
+    let calls = 0;
+    const p = provider({}, { fetch: async () => { calls++; throw new Error('socket closed'); } });
+    await assert.rejects(p.exec(harness().ctx, request), /outcome unknown.*socket closed/i);
+    assert.equal(calls, 1);
+  });
+
+  test('rejects malformed Manager results before reporting a guest exit', async () => {
+    for (const data of [null, { ...result, stdout: '?bad' }, { ...result, stderr: null },
+      { ...result, stdout: Buffer.alloc(65537).toString('base64') },
+      { ...result, exitCode: null }, { ...result, exitCode: 256 }, { ...result, stdoutTruncated: 0 }]) {
+      const p = provider({}, { fetch: async () => Response.json({ data }) });
+      await assert.rejects(p.exec(harness().ctx, request), /outcome unknown.*Invalid/i);
+    }
   });
 });
 
