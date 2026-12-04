@@ -25,7 +25,7 @@ const {
 const { parseDockerRef, getImageConfig, extractImageMetadata } = require('../../../utils/docker-registry');
 const { manageDnsRecords } = require('../../../utils/cloudflare-dns');
 const { deleteVirtualMachine, withNetbox } = require('../../../utils/netbox');
-const { executeGuest } = require('../../../utils/guest-exec');
+const { executeGuest, EXEC_LEASE_SECONDS } = require('../../../utils/guest-exec');
 const {
   computeContainerStatus,
   computeContainerStatuses,
@@ -473,6 +473,8 @@ router.post('/:id/exec', asyncHandler(async (req, res) => {
     if (!/^[1-9]\d*$/.test(container.containerId) || !Number.isSafeInteger(vmid)) {
       throw new ApiError(409, 'guest_identity_mismatch', 'The guest identity is incomplete');
     }
+    const lease = await container.claimExecLease(EXEC_LEASE_SECONDS);
+    if (!lease) throw new ApiError(409, 'exec_busy', execErrors.get('exec_busy')[1]);
     // executeGuest checks the live hostname and running state through the
     // node's API immediately before opening the guest console. No guest
     // address is accepted from the caller and this operation is never retried.
@@ -482,7 +484,7 @@ router.post('/:id/exec', asyncHandler(async (req, res) => {
       const code = execErrors.has(err?.code) ? err.code : 'exec_outcome_unknown';
       const [status, message] = execErrors.get(code);
       throw new ApiError(status, code, message);
-    });
+    }).finally(() => container.releaseExecLease(lease));
     audit.outcome = 'exited';
     audit.exitCode = result.exitCode;
     return ok(res, result);

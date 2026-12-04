@@ -20,8 +20,10 @@ const MAX_OUTPUT = 1024 * 1024;
 const INPUT_CHUNK = 4096;
 
 // Proxmox runs one shared `dtach` console session per guest, so commands on
-// the same guest would interleave. This only serializes within one process.
-const busyGuests = new Set();
+// the same guest would interleave. Callers hold Container#claimExecLease for
+// this long, which covers the console deadlines below with room for the API
+// calls around them.
+const EXEC_LEASE_SECONDS = 120;
 
 function failure(code) {
   return Object.assign(new Error(code), { code });
@@ -244,14 +246,13 @@ async function bootstrap(term, nonce) {
  * @param {string[]} request.argv
  * @returns {Promise<{stdout: string, stderr: string, exitCode: number,
  *   stdoutTruncated: boolean, stderrTruncated: boolean}>} base64 streams
- * @throws {Error} with `code`: exec_busy, exec_unavailable, guest_not_running,
+ * Callers must hold Container#claimExecLease: commands on one guest share a
+ * console session.
+ * @throws {Error} with `code`: exec_unavailable, guest_not_running,
  *   guest_identity_mismatch, exec_restart_required, exec_timeout or
  *   exec_outcome_unknown. Never retried: the command may have run.
  */
 async function executeGuest({ node, vmid, hostname, argv }) {
-  const guest = `${node.id}/${vmid}`;
-  if (busyGuests.has(guest)) throw failure('exec_busy');
-  busyGuests.add(guest);
   let term;
   let dispatched = false;
   try {
@@ -272,8 +273,7 @@ async function executeGuest({ node, vmid, hostname, argv }) {
     throw failure(dispatched ? 'exec_outcome_unknown' : 'exec_unavailable');
   } finally {
     term?.close();
-    busyGuests.delete(guest);
   }
 }
 
-module.exports = { executeGuest, quoteArg, bootstrapLine, wrapperScript, parseResult };
+module.exports = { executeGuest, EXEC_LEASE_SECONDS, quoteArg, bootstrapLine, wrapperScript, parseResult };

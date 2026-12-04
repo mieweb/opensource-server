@@ -161,15 +161,6 @@ describe('executeGuest', () => {
       .rejects.toMatchObject({ code: 'guest_not_running' });
   });
 
-  test('runs one command per guest at a time', async () => {
-    server = await fakeTermproxy();
-    const { node } = fakeNode(server);
-    const first = executeGuest({ node, vmid: 701, hostname: 'web', argv: ['sleep', '1'] });
-    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'] }))
-      .rejects.toMatchObject({ code: 'exec_busy' });
-    await expect(first).resolves.toMatchObject({ exitCode: 0 });
-  });
-
   test('reports an unknown outcome when the console drops after dispatch', async () => {
     server = await fakeTermproxy({
       onInput: (bytes, socket) => {

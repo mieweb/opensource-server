@@ -1,6 +1,7 @@
 'use strict';
 const {
-  Model
+  Model,
+  Op
 } = require('sequelize');
 module.exports = (sequelize, DataTypes) => {
   class Container extends Model {
@@ -42,6 +43,36 @@ module.exports = (sequelize, DataTypes) => {
      */
     canEdit(username) {
       return this.username === username;
+    }
+
+    /**
+     * Claim this container for one guest exec. The claim is a conditional
+     * update, so it holds across every Manager process sharing the database,
+     * and it expires on its own if the process holding it dies.
+     * @param {number} seconds - How long the claim lasts
+     * @returns {Promise<Date|null>} The claim's expiry, to pass to
+     *   releaseExecLease(), or null while another exec holds the container
+     */
+    async claimExecLease(seconds) {
+      const now = new Date();
+      const until = new Date(now.getTime() + seconds * 1000);
+      const [claimed] = await Container.update({ execLeaseUntil: until }, {
+        where: { id: this.id, [Op.or]: [{ execLeaseUntil: null }, { execLeaseUntil: { [Op.lt]: now } }] },
+        silent: true,
+      });
+      return claimed === 1 ? until : null;
+    }
+
+    /**
+     * Release a claim from claimExecLease(), unless it already expired and
+     * another exec claimed the container.
+     * @param {Date} until - The value claimExecLease() returned
+     */
+    async releaseExecLease(until) {
+      await Container.update({ execLeaseUntil: null }, {
+        where: { id: this.id, execLeaseUntil: until },
+        silent: true,
+      });
     }
 
     /**
@@ -360,6 +391,11 @@ module.exports = (sequelize, DataTypes) => {
     },
     entrypoint: {
       type: DataTypes.STRING(2000),
+      allowNull: true,
+      defaultValue: null
+    },
+    execLeaseUntil: {
+      type: DataTypes.DATE,
       allowNull: true,
       defaultValue: null
     }

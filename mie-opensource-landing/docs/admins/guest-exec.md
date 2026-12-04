@@ -38,7 +38,7 @@ Proxmox applies a `cmode` change to a running container only after it restarts. 
 | Exit status | Returned as-is. A nonzero exit is still HTTP 200. Killed by a signal: 128 + signal number. |
 | Arguments | At most 128 arguments and 16 KiB in total, no NUL bytes |
 | Background processes | When the command returns, plain `&` jobs receive SIGHUP. Processes started with `setsid`, `nohup` or a service manager keep running. |
-| Concurrency | One command per container at a time (`exec_busy`) |
+| Concurrency | One command per container at a time, across all Manager processes (`exec_busy`). A claim left by a Manager process that died expires after 2 minutes. |
 | Audit | Manager logs the caller, container, timing and outcome. Arguments and output are not logged. |
 
 If the connection drops after the command was sent, the result is `exec_outcome_unknown`. Check the container's state before running a command that changes state again.

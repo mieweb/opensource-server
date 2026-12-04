@@ -111,8 +111,34 @@ describe('POST container exec', () => {
     expect(executeGuest).not.toHaveBeenCalled();
   });
 
+  test('runs one command per guest at a time, across Manager processes', async () => {
+    let finish;
+    executeGuest.mockImplementation(() => new Promise((resolve) => { finish = () => resolve(result); }));
+    // supertest sends a request only once it is awaited or then()'d.
+    const first = post({ argv }).then((res) => res);
+    await new Promise((resolve) => { const wait = () => (finish ? resolve() : setTimeout(wait, 5)); wait(); });
+    // The claim is in the database, so another process sees it too.
+    expect((await Container.findByPk(box.id)).execLeaseUntil).toBeInstanceOf(Date);
+    const second = await post({ argv }, { key: adminKey });
+    expect(second.status).toBe(409);
+    expect(second.body.error.code).toBe('exec_busy');
+    finish();
+    expect((await first).status).toBe(200);
+    expect(executeGuest).toHaveBeenCalledTimes(1);
+    expect((await Container.findByPk(box.id)).execLeaseUntil).toBeNull();
+  });
+
+  test('releases the claim after a failure and ignores an expired claim', async () => {
+    executeGuest.mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'exec_timeout' }));
+    expect((await post({ argv })).status).toBe(504);
+    expect((await Container.findByPk(box.id)).execLeaseUntil).toBeNull();
+    // A process that died mid-exec leaves its claim behind until it expires.
+    await Container.update({ execLeaseUntil: new Date(Date.now() - 1000) }, { where: { id: box.id } });
+    expect((await post({ argv })).status).toBe(200);
+  });
+
   test.each([
-    ['exec_busy', 409], ['exec_restart_required', 409], ['guest_not_running', 409],
+    ['exec_restart_required', 409], ['guest_not_running', 409],
     ['guest_identity_mismatch', 409], ['exec_unavailable', 501],
     ['exec_timeout', 504], ['exec_outcome_unknown', 502], ['ECONNRESET', 502],
   ])('maps backend failure %s without logging or returning raw diagnostics', async (code, status) => {
