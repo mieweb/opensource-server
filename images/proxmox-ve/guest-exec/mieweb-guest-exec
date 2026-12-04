@@ -78,10 +78,9 @@ def run_in_guest(argv):
         return 126
     try:
         os.execvpe(argv[0], argv, {"PATH": GUEST_PATH})
-    except FileNotFoundError:
-        return 127
-    except OSError:
-        pass
+    except OSError as error:
+        if isinstance(error, FileNotFoundError):
+            return 127
     return 126
 
 
@@ -142,28 +141,24 @@ def capture(pid, stdout, stderr, kill_group, stop_notice):
             **{k + "Truncated": v for k, v in truncated.items()}}
 
 
-def cleanup(pid, job, kill_group):
-    try:
-        if kill_group is not None:
-            os.write(kill_group, b"1")
-    finally:
-        # An unreaped child cannot have its pid recycled. Kill it directly as
-        # well in case it requested a move through the guest's service manager.
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
-        os.waitpid(pid, 0)
-        if job:
-            # Dying descendants can briefly keep the cgroup populated.
-            for attempt in range(50):
-                try:
-                    job.rmdir()
-                    break
-                except FileNotFoundError:
-                    break
-                except OSError:
-                    if attempt == 49:
-                        raise
-                    time.sleep(0.01)
+def cleanup(pid, job):
+    # An unreaped child cannot have its pid recycled. Kill it directly as
+    # well in case it requested a move through the guest's service manager.
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    if job:
+        # Dying descendants can briefly keep the cgroup populated.
+        for attempt in range(50):
+            try:
+                job.rmdir()
+                break
+            except FileNotFoundError:
+                break
+            except OSError:
+                if attempt == 49:
+                    raise
+                time.sleep(0.01)
 
 
 def execute(request, site_domain):
@@ -220,7 +215,6 @@ def execute(request, site_domain):
         if pid <= 0:
             raise Failure("exec_unavailable")
         job = None
-        kill_group = None
         started = False
         try:
             try:
@@ -235,19 +229,22 @@ def execute(request, site_domain):
                 job = Path(tempfile.mkdtemp(prefix="mieweb-exec-", dir=Path("/sys/fs/cgroup") / group.lstrip("/")))
                 # Keep descriptors to this cgroup through cleanup, even if the
                 # guest service manager renames its delegated subtree.
-                group_fd = stack.enter_context(open_fd(job, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
-                kill_group = stack.enter_context(open_fd("cgroup.kill", os.O_WRONLY, dir_fd=group_fd))
-                with os.fdopen(os.open("cgroup.procs", os.O_WRONLY, dir_fd=group_fd), "w") as members:
-                    members.write(str(pid))
-                if stopping:
-                    raise Failure("exec_unavailable")
-                started = True
-                release.write(b"X")
-                release.close()
-                return capture(pid, stdout, stderr, kill_group, stop_notice)
+                with (open_fd(job, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW) as group_fd,
+                      open_fd("cgroup.kill", os.O_WRONLY, dir_fd=group_fd) as kill_group):
+                    try:
+                        with os.fdopen(os.open("cgroup.procs", os.O_WRONLY, dir_fd=group_fd), "w") as members:
+                            members.write(str(pid))
+                        if stopping:
+                            raise Failure("exec_unavailable")
+                        started = True
+                        release.write(b"X")
+                        release.close()
+                        return capture(pid, stdout, stderr, kill_group, stop_notice)
+                    finally:
+                        os.write(kill_group, b"1")
             finally:
                 release.close()
-                cleanup(pid, job, kill_group)
+                cleanup(pid, job)
         except Failure:
             raise
         except Exception:

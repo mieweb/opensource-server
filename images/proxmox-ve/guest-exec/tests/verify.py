@@ -9,6 +9,7 @@ import signal
 import subprocess
 import time
 import unittest
+import uuid
 
 
 GUEST = {
@@ -96,8 +97,9 @@ class GuestExecTests(unittest.TestCase):
     def test_termination_reaps_main_and_detached_child(self):
         for sig in (signal.SIGHUP, signal.SIGTERM):
             with self.subTest(signal=sig.name), contextlib.ExitStack() as stack:
-                marker = f"/tmp/ready-{sig.name}"
+                marker = f"/tmp/ready-{sig.name}-{uuid.uuid4().hex}"
                 ready = ROOTFS / marker.lstrip("/")
+                stack.callback(ready.unlink, missing_ok=True)
                 child = f"require('fs').writeFileSync({json.dumps(marker)}, 'ready'); setInterval(() => {{}}, 60000)"
                 parent = ("require('child_process').spawn(process.execPath, ['-e', "
                           + json.dumps(child) + "], {detached:true, stdio:'ignore'}).unref();"
@@ -111,7 +113,9 @@ class GuestExecTests(unittest.TestCase):
                 with runner.stdin:
                     json.dump({**GUEST, "argv": ["node", "-e", parent]}, runner.stdin)
 
-                deadline = time.monotonic() + 5
+                # A cold emulated Proxmox node also runs pct and starts two
+                # guest processes before this marker can appear.
+                deadline = time.monotonic() + 30
                 while not ready.exists() and runner.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.02)
                 self.assertTrue(ready.exists(), "Detached guest child did not start")
