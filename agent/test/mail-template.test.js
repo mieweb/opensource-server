@@ -200,7 +200,7 @@ test('postfix main.cf + SRS: canonical maps and postsrsd default file', async ()
 });
 
 test('buildMailContext: SRS only with a mail hostname', () => {
-  const { buildMailContext, mailServices } = require('../dist/mail.js');
+  const { buildMailContext } = require('../dist/mail.js');
   const agent = { stateDir: '/var/lib/opensource-agent' };
   const withSrs = buildMailContext(context.mail, agent, {});
   assert.deepStrictEqual(withSrs.srs, srs);
