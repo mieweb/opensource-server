@@ -91,11 +91,13 @@ function wrapperScript(nonce, argv) {
     // Private without changing the umask the command inherits.
     `mkdir -m 700 "$d" || ${fail}`,
     `cd / || ${fail}`,
-    `${argv.map(quoteArg).join(' ')} </dev/null >"$d/o" 2>"$d/e" &`,
-    'p=$!',
-    `( sleep ${TIME_LIMIT_SECONDS}; : >"$d/t"; kill -s KILL "$p" ) </dev/null >/dev/null 2>&1 &`,
+    // The time limit runs in the background and the command in the
+    // foreground: shells start background jobs with SIGINT and SIGQUIT
+    // ignored, and anything the command left running would inherit that.
+    `( sleep ${TIME_LIMIT_SECONDS}; : >"$d/t"; kill -s KILL "$(cat "$d/p")" ) </dev/null >/dev/null 2>&1 &`,
     'w=$!',
-    'wait "$p"; rc=$?',
+    `sh -c 'echo $$ >"$1/p"; shift; exec "$@"' sh "$d" ${argv.map(quoteArg).join(' ')} </dev/null >"$d/o" 2>"$d/e"`,
+    'rc=$?',
     'kill -s KILL "$w" 2>/dev/null',
     't=0; [ -e "$d/t" ] && t=1',
     `dd if="$d/o" of="$d/O" bs=${STREAM_LIMIT + 1} count=1 2>/dev/null`,

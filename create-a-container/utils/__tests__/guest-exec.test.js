@@ -59,8 +59,10 @@ describe('wrapperScript', () => {
   test('runs nothing from a wrapper that arrives incomplete', async () => {
     const marker = `/tmp/mieweb-partial-${process.pid}`;
     const script = wrapperScript(NONCE, ['touch', marker]);
-    // Cut right after the command line, before its time limit.
-    await runSh(script.slice(0, script.indexOf('p=$!')));
+    // Cut right after the command line.
+    const cut = script.indexOf('rc=$?');
+    expect(cut).toBeGreaterThan(script.indexOf('touch'));
+    await runSh(script.slice(0, cut));
     expect(fs.existsSync(marker)).toBe(false);
     expect(fs.existsSync(`/tmp/.mieweb-exec-${NONCE}`)).toBe(false);
   });
@@ -84,6 +86,13 @@ describe('wrapperScript', () => {
   test("runs the command with the shell's own umask", async () => {
     const { result } = parseResult(await runSh(wrapperScript(NONCE, ['sh', '-c', 'umask'])), NONCE);
     expect(decode(result.stdout).toString().trim()).toBe(process.umask().toString(8).padStart(4, '0'));
+  });
+
+  test('runs the command with default SIGINT and SIGQUIT handling', async () => {
+    const script = "grep '^SigIgn:' /proc/self/status";
+    const { result } = parseResult(await runSh(wrapperScript(NONCE, ['sh', '-c', script])), NONCE);
+    const ignored = BigInt(`0x${decode(result.stdout).toString().split(/\s+/)[1]}`);
+    expect(ignored & 0b110n).toBe(0n); // bit 1 = SIGINT, bit 2 = SIGQUIT
   });
 
   test('reports a missing executable as exit 127', async () => {
