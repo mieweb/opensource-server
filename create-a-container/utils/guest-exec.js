@@ -10,9 +10,14 @@ const crypto = require('node:crypto');
 
 const TIME_LIMIT_SECONDS = 30;
 const STREAM_LIMIT = 64 * 1024;
+// Each Proxmox request, the WebSocket handshake and termproxy's OK.
+const API_TIMEOUT_MS = 10_000;
 const FIRST_OUTPUT_WAIT_MS = 1_000;
 const BOOTSTRAP_TIMEOUT_MS = 10_000;
 const BOOTSTRAP_RETRY_MS = 2_000;
+// A shell that bootstrapped but never received a complete wrapper kills
+// itself after this long, so it can't hold the shared console session.
+const UNARMED_SHELL_SECONDS = 10;
 const RESULT_TIMEOUT_MS = (TIME_LIMIT_SECONDS + 10) * 1_000;
 // Both streams hex-encoded by od, plus terminal noise before the bootstrap.
 const MAX_OUTPUT = 1024 * 1024;
@@ -21,9 +26,9 @@ const INPUT_CHUNK = 4096;
 
 // Proxmox runs one shared `dtach` console session per guest, so commands on
 // the same guest would interleave. Callers hold Container#claimExecLease for
-// this long, which covers the console deadlines below with room for the API
-// calls around them.
-const EXEC_LEASE_SECONDS = 120;
+// this long, which covers every deadline above. executeGuest checks the lease
+// before it writes to the console.
+const EXEC_LEASE_SECONDS = 150;
 
 function failure(code) {
   return Object.assign(new Error(code), { code });
@@ -40,30 +45,44 @@ function quoteArg(arg) {
 /**
  * Typed into the guest root's login shell. The leading ^U discards anything
  * already on the input line. Raw mode stops echo, line editing,
- * control-character handling and CR/LF translation. The \111 escape keeps an
- * echoed copy of this line from matching the ready marker.
+ * control-character handling and CR/LF translation. A background timer kills
+ * the shell unless a complete wrapper cancels it first (MIEWEB_T holds its
+ * pid). The \111 escape keeps an echoed copy of this line from matching the
+ * ready marker.
  *
- * The line also works when a `sh -s` from an interrupted exec still owns the
- * shared session: there the ^U and CR are ordinary bytes, the LF ends the
- * line, and the trailing `:` absorbs the CR because exec never returns.
+ * The line also works when a resent copy reaches the `sh -s` started by the
+ * first: there the ^U and CR are ordinary bytes, the LF ends the line, the
+ * previous timer is replaced, and the trailing `:` absorbs the CR because
+ * exec never returns.
  */
 function bootstrapLine(nonce) {
   return '\x15stty -echo -icanon -iexten -isig -ixon -icrnl -inlcr -igncr -istrip -opost min 1 time 0; '
+    + 'kill -s KILL "$MIEWEB_T" 2>/dev/null; '
+    + `( sleep ${UNARMED_SHELL_SECONDS}; kill -s KILL $$ ) </dev/null >/dev/null 2>&1 & export MIEWEB_T=$!; `
     + `printf 'M\\111EWEB-READY-%s\\n' ${nonce}; exec /bin/sh -s 2>/dev/null; :\r\n`;
 }
 
 /**
- * The script read by `sh -s`. The command's stdin must be /dev/null because
- * the shell reads this script from the terminal. Some shells (dash) treat
- * `sh -s` on a terminal as interactive and give background jobs their own
- * process group, so job control is turned off and the shell hangs up its own
- * group at the end, like an SSH session closing: plain background jobs stop
- * while processes that detached on purpose (setsid, nohup) keep running.
- * Exiting the shell ends the shared console session.
+ * The script read by `sh -s`. It is one brace group, so the shell runs
+ * nothing until it has read all of it: a connection that drops mid-script
+ * can't start the command without its time limit. The group first cancels
+ * the bootstrap's timer.
+ *
+ * The command's stdin must be /dev/null because the shell reads this script
+ * from the terminal. Some shells (dash) treat `sh -s` on a terminal as
+ * interactive and give background jobs their own process group, so job
+ * control is turned off and the shell hangs up its own group at the end, like
+ * an SSH session closing: plain background jobs stop while processes that
+ * detached on purpose (setsid, nohup) keep running. Background jobs can still
+ * write until then, so each stream is copied before it is measured and
+ * encoded; one byte past the limit shows truncation. Exiting the shell ends
+ * the shared console session.
  */
 function wrapperScript(nonce, argv) {
   const fail = `{ printf '\\nMIEWEB-ERROR-${nonce}\\n'; exit 1; }`;
   return [
+    '{',
+    'kill -s KILL "$MIEWEB_T" 2>/dev/null; unset MIEWEB_T',
     'set +m',
     `d=/tmp/.mieweb-exec-${nonce}`,
     'umask 077',
@@ -76,15 +95,18 @@ function wrapperScript(nonce, argv) {
     'wait "$p"; rc=$?',
     'kill -s KILL "$w" 2>/dev/null',
     't=0; [ -e "$d/t" ] && t=1',
-    `printf '\\nMIEWEB-BEGIN-${nonce} %s %s %s %s\\n' "$rc" "$t" $(wc -c <"$d/o") $(wc -c <"$d/e")`,
-    `dd if="$d/o" bs=${STREAM_LIMIT} count=1 2>/dev/null | od -A n -t x1 -v`,
+    `dd if="$d/o" of="$d/O" bs=${STREAM_LIMIT + 1} count=1 2>/dev/null`,
+    `dd if="$d/e" of="$d/E" bs=${STREAM_LIMIT + 1} count=1 2>/dev/null`,
+    `printf '\\nMIEWEB-BEGIN-${nonce} %s %s %s %s\\n' "$rc" "$t" $(wc -c <"$d/O") $(wc -c <"$d/E")`,
+    `dd if="$d/O" bs=${STREAM_LIMIT} count=1 2>/dev/null | od -A n -t x1 -v`,
     `printf 'MIEWEB-SPLIT-${nonce}\\n'`,
-    `dd if="$d/e" bs=${STREAM_LIMIT} count=1 2>/dev/null | od -A n -t x1 -v`,
+    `dd if="$d/E" bs=${STREAM_LIMIT} count=1 2>/dev/null | od -A n -t x1 -v`,
     `printf 'MIEWEB-END-${nonce}\\n'`,
     'rm -rf "$d"',
     "trap '' HUP",
     'kill -s HUP 0',
     'exit "$rc"',
+    '}',
     '',
   ].join('\n');
 }
@@ -207,11 +229,12 @@ async function prepareGuest(client, nodeName, vmid, hostname) {
 
 async function openConsole(client, nodeName, vmid) {
   const { user, ticket, port } = await client.lxcTermproxy(nodeName, vmid);
-  const term = new Terminal(client.openLxcTermSocket(nodeName, vmid, { port, ticket }));
+  const term = new Terminal(client.openLxcTermSocket(nodeName, vmid, { port, ticket },
+    { handshakeTimeout: API_TIMEOUT_MS }));
   try {
     await term.opened();
     term.socket.send(Buffer.from(`${user}:${ticket}\n`));
-    await term.until(out => out.startsWith('OK'), BOOTSTRAP_TIMEOUT_MS);
+    await term.until(out => out.startsWith('OK'), API_TIMEOUT_MS);
     return term;
   } catch (err) {
     term.close();
@@ -238,12 +261,22 @@ async function bootstrap(term, nonce) {
 }
 
 /**
+ * Refuse to write to the shared console unless the caller's lease outlasts
+ * the next `ms`; otherwise another Manager process could be using it.
+ */
+function requireLease(leaseUntil, ms) {
+  if (Date.now() + ms > leaseUntil.getTime()) throw failure('exec_unavailable');
+}
+
+/**
  * Run argv as root in a running Proxmox guest.
  * @param {object} request
  * @param {object} request.node - Node model instance (proxmox)
  * @param {number} request.vmid
  * @param {string} request.hostname - Expected guest hostname
  * @param {string[]} request.argv
+ * @param {Date} request.leaseUntil - Expiry of the caller's
+ *   Container#claimExecLease
  * @returns {Promise<{stdout: string, stderr: string, exitCode: number,
  *   stdoutTruncated: boolean, stderrTruncated: boolean}>} base64 streams
  * Callers must hold Container#claimExecLease: commands on one guest share a
@@ -252,15 +285,17 @@ async function bootstrap(term, nonce) {
  *   guest_identity_mismatch, exec_restart_required, exec_timeout or
  *   exec_outcome_unknown. Never retried: the command may have run.
  */
-async function executeGuest({ node, vmid, hostname, argv }) {
+async function executeGuest({ node, vmid, hostname, argv, leaseUntil }) {
   let term;
   let dispatched = false;
   try {
-    const client = await node.api();
+    const client = await node.api({ timeout: API_TIMEOUT_MS });
     await prepareGuest(client, node.name, vmid, hostname);
     const nonce = crypto.randomBytes(16).toString('hex');
+    requireLease(leaseUntil, 3 * API_TIMEOUT_MS + BOOTSTRAP_TIMEOUT_MS + RESULT_TIMEOUT_MS);
     term = await openConsole(client, node.name, vmid);
     await bootstrap(term, nonce);
+    requireLease(leaseUntil, RESULT_TIMEOUT_MS);
     term.write(wrapperScript(nonce, argv));
     dispatched = true;
     const outcome = await term.until(out => parseResult(out, nonce), RESULT_TIMEOUT_MS);

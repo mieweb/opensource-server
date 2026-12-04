@@ -3,8 +3,11 @@ const { buildApp, bearer } = require('../../../../tests/helpers/app');
 const { resetDb, closeDb, createUser, createApiKey } = require('../../../../tests/helpers/db');
 const { Site, Node, Container, ContainerCollaborator } = require('../../../../models');
 
-jest.mock('../../../../utils/guest-exec', () => ({ executeGuest: jest.fn() }));
-const { executeGuest } = require('../../../../utils/guest-exec');
+jest.mock('../../../../utils/guest-exec', () => ({
+  ...jest.requireActual('../../../../utils/guest-exec'),
+  executeGuest: jest.fn(),
+}));
+const { executeGuest, EXEC_LEASE_SECONDS } = require('../../../../utils/guest-exec');
 
 describe('POST container exec', () => {
   let app, site, otherSite, node, box, otherBox, owner, ownerKey, adminKey, viewerKey, audit;
@@ -39,7 +42,8 @@ describe('POST container exec', () => {
     // No guest SSH route or guest credential is configured.
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    await Container.update({ execLeaseUntil: null }, { where: {} });
     executeGuest.mockReset();
     executeGuest.mockResolvedValue(result);
     audit = jest.spyOn(console, 'info').mockImplementation(() => {});
@@ -61,7 +65,10 @@ describe('POST container exec', () => {
     expect(executeGuest).toHaveBeenCalledTimes(1);
     expect(executeGuest).toHaveBeenCalledWith({
       node: expect.objectContaining({ id: node.id, name: node.name }), vmid: 701, hostname: box.hostname, argv: args,
+      leaseUntil: expect.any(Date),
     });
+    const { leaseUntil } = executeGuest.mock.calls[0][0];
+    expect(leaseUntil.getTime() - Date.now()).toBeGreaterThan((EXEC_LEASE_SECONDS - 10) * 1000);
     const log = audit.mock.calls[0][0];
     expect(JSON.parse(log)).toMatchObject({
       event: 'container.exec', callerUidNumber: owner.uidNumber, siteId: site.id, containerId: box.id,
@@ -126,6 +133,13 @@ describe('POST container exec', () => {
     expect((await first).status).toBe(200);
     expect(executeGuest).toHaveBeenCalledTimes(1);
     expect((await Container.findByPk(box.id)).execLeaseUntil).toBeNull();
+  });
+
+  test('keeps the claim until it expires when the outcome is unknown', async () => {
+    executeGuest.mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'exec_outcome_unknown' }));
+    expect((await post({ argv })).status).toBe(502);
+    expect((await Container.findByPk(box.id)).execLeaseUntil.getTime()).toBeGreaterThan(Date.now());
+    expect((await post({ argv })).body.error.code).toBe('exec_busy');
   });
 
   test('releases the claim after a failure and ignores an expired claim', async () => {

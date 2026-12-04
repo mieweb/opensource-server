@@ -1,19 +1,24 @@
+const fs = require('node:fs');
 const { spawn, execFileSync } = require('node:child_process');
 const WebSocket = require('ws');
-const { executeGuest, wrapperScript, parseResult } = require('../guest-exec');
+const { executeGuest, bootstrapLine, wrapperScript, parseResult } = require('../guest-exec');
 
 const NONCE = '0123456789abcdef0123456789abcdef';
 
-/** Feed a script to a real sh and return its output (latin1). */
-function runSh(script) {
+/**
+ * Feed a script to a real sh and return its output (latin1). With
+ * keepOpen, stdin stays open like the console, so the shell only stops by
+ * exiting or being killed.
+ */
+function runSh(script, { keepOpen = false } = {}) {
   return new Promise((resolve, reject) => {
     // detached: the wrapper hangs up its own process group when it finishes.
     const sh = spawn('/bin/sh', ['-s'], { stdio: ['pipe', 'pipe', 'ignore'], detached: true });
     let out = '';
     sh.stdout.on('data', (chunk) => { out += chunk.toString('latin1'); });
     sh.on('error', reject);
-    sh.on('close', () => resolve(out));
-    sh.stdin.end(script);
+    sh.on('close', (code, signal) => resolve(keepOpen ? { out, signal } : out));
+    if (keepOpen) sh.stdin.write(script); else sh.stdin.end(script);
   });
 }
 
@@ -49,6 +54,31 @@ describe('wrapperScript', () => {
       .filter(([, cmd, arg]) => cmd === 'sleep' && /^7[123]0[123]$/.test(arg));
     for (const [pid] of sleeps) process.kill(Number(pid), 'SIGKILL');
     expect(sleeps.map(([, , arg]) => arg).sort()).toEqual(['7202', '7303']);
+  });
+
+  test('runs nothing from a wrapper that arrives incomplete', async () => {
+    const marker = `/tmp/mieweb-partial-${process.pid}`;
+    const script = wrapperScript(NONCE, ['touch', marker]);
+    // Cut right after the command line, before its time limit.
+    await runSh(script.slice(0, script.indexOf('p=$!')));
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(fs.existsSync(`/tmp/.mieweb-exec-${NONCE}`)).toBe(false);
+  });
+
+  test('a bootstrapped shell that never gets a wrapper kills itself', async () => {
+    const started = Date.now();
+    const { out, signal } = await runSh(bootstrapLine(NONCE).replace('\r', ''), { keepOpen: true });
+    expect(out).toContain(`MIEWEB-READY-${NONCE}`);
+    expect(signal).toBe('SIGKILL');
+    expect(Date.now() - started).toBeGreaterThanOrEqual(9_000);
+  }, 20_000);
+
+  test('measures and encodes the same bytes while a background job keeps writing', async () => {
+    const script = 'while :; do echo x; sleep 0.001; done & sleep 0.2';
+    for (let i = 0; i < 5; i += 1) {
+      const { result } = parseResult(await runSh(wrapperScript(NONCE, ['sh', '-c', script])), NONCE);
+      expect(decode(result.stdout).toString()).toMatch(/^(x\n)+$/);
+    }
   });
 
   test('reports a missing executable as exit 127', async () => {
@@ -110,6 +140,8 @@ function fakeTermproxy({ onInput } = {}) {
   return new Promise((resolve) => server.on('listening', () => resolve(server)));
 }
 
+const lease = (seconds = 150) => new Date(Date.now() + seconds * 1000);
+
 function fakeNode(server, config = {}) {
   const client = {
     lxcConfig: jest.fn(async () => ({ hostname: 'web', cmode: 'shell', ...config })),
@@ -129,7 +161,7 @@ describe('executeGuest', () => {
     server = await fakeTermproxy();
     const { node } = fakeNode(server);
     const result = await executeGuest({
-      node, vmid: 701, hostname: 'web', argv: ['sh', '-c', 'printf out; printf err >&2; exit 3'],
+      node, vmid: 701, hostname: 'web', leaseUntil: lease(), argv: ['sh', '-c', 'printf out; printf err >&2; exit 3'],
     });
     expect(result).toEqual({
       stdout: Buffer.from('out').toString('base64'), stderr: Buffer.from('err').toString('base64'),
@@ -140,7 +172,7 @@ describe('executeGuest', () => {
   test('refuses a guest whose hostname does not match', async () => {
     server = await fakeTermproxy();
     const { node, client } = fakeNode(server, { hostname: 'other' });
-    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'] }))
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'], leaseUntil: lease() }))
       .rejects.toMatchObject({ code: 'guest_identity_mismatch' });
     expect(client.lxcTermproxy).not.toHaveBeenCalled();
   });
@@ -148,7 +180,7 @@ describe('executeGuest', () => {
   test('switches a running guest to shell mode and asks for a restart', async () => {
     server = await fakeTermproxy();
     const { node, client } = fakeNode(server, { cmode: undefined });
-    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'] }))
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'], leaseUntil: lease() }))
       .rejects.toMatchObject({ code: 'exec_restart_required' });
     expect(client.updateLxcConfig).toHaveBeenCalledWith('pve1', 701, { cmode: 'shell' });
     expect(client.lxcTermproxy).not.toHaveBeenCalled();
@@ -157,7 +189,7 @@ describe('executeGuest', () => {
   test('refuses a stopped guest', async () => {
     server = await fakeTermproxy();
     const { node } = fakeNode(server, { status: 'stopped' });
-    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'] }))
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'], leaseUntil: lease() }))
       .rejects.toMatchObject({ code: 'guest_not_running' });
   });
 
@@ -170,15 +202,23 @@ describe('executeGuest', () => {
       },
     });
     const { node } = fakeNode(server);
-    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'] }))
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'], leaseUntil: lease() }))
       .rejects.toMatchObject({ code: 'exec_outcome_unknown' });
+  });
+
+  test('does not open the console when the lease would expire first', async () => {
+    server = await fakeTermproxy();
+    const { node, client } = fakeNode(server);
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'], leaseUntil: lease(30) }))
+      .rejects.toMatchObject({ code: 'exec_unavailable' });
+    expect(client.lxcTermproxy).not.toHaveBeenCalled();
   });
 
   test('reports the console as unavailable when the ticket is refused', async () => {
     server = await fakeTermproxy();
     const { node, client } = fakeNode(server);
     client.lxcTermproxy.mockResolvedValue({ user: 'root@pam', ticket: 'WRONG', port: server.address().port });
-    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'] }))
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'], leaseUntil: lease() }))
       .rejects.toMatchObject({ code: 'exec_unavailable' });
   });
 });

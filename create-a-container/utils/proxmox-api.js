@@ -224,15 +224,18 @@ class ProxmoxApi {
    * @param {string} node - The node name
    * @param {number} vmid - The container VMID
    * @param {{port: number, ticket: string}} proxy - From lxcTermproxy()
+   * @param {object} [opts]
+   * @param {number} [opts.handshakeTimeout=10000] - ms to wait for the upgrade
    * @returns {WebSocket} - An unopened `ws` WebSocket
    */
-  openLxcTermSocket(node, vmid, { port, ticket }) {
+  openLxcTermSocket(node, vmid, { port, ticket }, { handshakeTimeout = 10_000 } = {}) {
     const url = new URL(`${this.baseUrl}/api2/json/nodes/${node}/lxc/${vmid}/vncwebsocket`);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     url.searchParams.set('port', String(port));
     url.searchParams.set('vncticket', ticket);
     const { Authorization, Cookie } = this.options.headers ?? {};
     return new WebSocket(url, 'binary', {
+      handshakeTimeout,
       headers: { ...(Authorization && { Authorization }), ...(Cookie && { Cookie }) },
       ...(url.protocol === 'wss:' && this.options.httpsAgent && { agent: this.options.httpsAgent }),
     });

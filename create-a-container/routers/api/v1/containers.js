@@ -478,13 +478,23 @@ router.post('/:id/exec', asyncHandler(async (req, res) => {
     // executeGuest checks the live hostname and running state through the
     // node's API immediately before opening the guest console. No guest
     // address is accepted from the caller and this operation is never retried.
-    const result = await executeGuest({
-      node: container.node, vmid, hostname: container.hostname, argv,
-    }).catch(err => {
+    let result;
+    let keepLease = false;
+    try {
+      result = await executeGuest({
+        node: container.node, vmid, hostname: container.hostname, argv, leaseUntil: lease,
+      });
+    } catch (err) {
       const code = execErrors.has(err?.code) ? err.code : 'exec_outcome_unknown';
+      // The command may still be running in the shared console session, so
+      // let the lease expire instead of admitting the next exec now. The
+      // guest-side time limits end it well before then.
+      keepLease = code === 'exec_outcome_unknown';
       const [status, message] = execErrors.get(code);
       throw new ApiError(status, code, message);
-    }).finally(() => container.releaseExecLease(lease));
+    } finally {
+      if (!keepLease) await container.releaseExecLease(lease);
+    }
     audit.outcome = 'exited';
     audit.exitCode = result.exitCode;
     return ok(res, result);
