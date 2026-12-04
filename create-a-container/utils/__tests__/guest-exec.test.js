@@ -67,7 +67,7 @@ describe('wrapperScript', () => {
 
   test('a bootstrapped shell that never gets a wrapper kills itself', async () => {
     const started = Date.now();
-    const { out, signal } = await runSh(bootstrapLine(NONCE).replace('\r', ''), { keepOpen: true });
+    const { out, signal } = await runSh(bootstrapLine(NONCE).replaceAll('\r', ''), { keepOpen: true });
     expect(out).toContain(`MIEWEB-READY-${NONCE}`);
     expect(signal).toBe('SIGKILL');
     expect(Date.now() - started).toBeGreaterThanOrEqual(9_000);
