@@ -85,8 +85,8 @@ function wrapperScript(nonce, argv) {
     'kill -s KILL "$MIEWEB_T" 2>/dev/null; unset MIEWEB_T',
     'set +m',
     `d=/tmp/.mieweb-exec-${nonce}`,
-    'umask 077',
-    `mkdir "$d" || ${fail}`,
+    // Private without changing the umask the command inherits.
+    `mkdir -m 700 "$d" || ${fail}`,
     `cd / || ${fail}`,
     `${argv.map(quoteArg).join(' ')} </dev/null >"$d/o" 2>"$d/e" &`,
     'p=$!',

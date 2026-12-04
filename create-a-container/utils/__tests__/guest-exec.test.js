@@ -81,6 +81,11 @@ describe('wrapperScript', () => {
     }
   });
 
+  test("runs the command with the shell's own umask", async () => {
+    const { result } = parseResult(await runSh(wrapperScript(NONCE, ['sh', '-c', 'umask'])), NONCE);
+    expect(decode(result.stdout).toString().trim()).toBe(process.umask().toString(8).padStart(4, '0'));
+  });
+
   test('reports a missing executable as exit 127', async () => {
     const { result } = parseResult(await runSh(wrapperScript(NONCE, ['mieweb-no-such-command'])), NONCE);
     expect(result.exitCode).toBe(127);
