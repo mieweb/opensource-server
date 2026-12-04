@@ -1,4 +1,4 @@
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const WebSocket = require('ws');
 const { executeGuest, wrapperScript, parseResult } = require('../guest-exec');
 
@@ -7,7 +7,8 @@ const NONCE = '0123456789abcdef0123456789abcdef';
 /** Feed a script to a real sh and return its output (latin1). */
 function runSh(script) {
   return new Promise((resolve, reject) => {
-    const sh = spawn('/bin/sh', ['-s'], { stdio: ['pipe', 'pipe', 'ignore'] });
+    // detached: the wrapper hangs up its own process group when it finishes.
+    const sh = spawn('/bin/sh', ['-s'], { stdio: ['pipe', 'pipe', 'ignore'], detached: true });
     let out = '';
     sh.stdout.on('data', (chunk) => { out += chunk.toString('latin1'); });
     sh.on('error', reject);
@@ -37,6 +38,17 @@ describe('wrapperScript', () => {
     expect(decode(result.stdout)).toHaveLength(65536);
     expect(result.stdoutTruncated).toBe(true);
     expect(result.stderrTruncated).toBe(false);
+  });
+
+  test('hangs up plain background jobs but leaves detached processes running', async () => {
+    const script = 'sleep 7101 & setsid sleep 7202 & nohup sleep 7303 >/dev/null 2>&1 &';
+    await runSh(wrapperScript(NONCE, ['sh', '-c', script]));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const sleeps = execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' })
+      .split('\n').map((line) => line.trim().split(/\s+/))
+      .filter(([, cmd, arg]) => cmd === 'sleep' && /^7[123]0[123]$/.test(arg));
+    for (const [pid] of sleeps) process.kill(Number(pid), 'SIGKILL');
+    expect(sleeps.map(([, , arg]) => arg).sort()).toEqual(['7202', '7303']);
   });
 
   test('reports a missing executable as exit 127', async () => {
@@ -75,9 +87,11 @@ function fakeTermproxy({ onInput } = {}) {
         if (newline < 0) return;
         if (pending.subarray(0, newline).toString() !== 'root@pam:TICKET') return socket.close();
         pending = pending.subarray(newline + 1);
-        shell = spawn('/bin/sh', [], { stdio: ['pipe', 'pipe', 'pipe'] });
-        shell.stdout.on('data', (chunk) => socket.send(chunk));
-        shell.stderr.on('data', (chunk) => socket.send(chunk));
+        shell = spawn('/bin/sh', [], { stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+        // Like lxc-attach's host terminal, output processing turns \n into \r\n.
+        const relay = (chunk) => socket.send(Buffer.from(chunk.toString('latin1').replace(/\n/g, '\r\n'), 'latin1'));
+        shell.stdout.on('data', relay);
+        shell.stderr.on('data', relay);
         shell.on('close', () => socket.close());
         socket.on('close', () => shell.kill('SIGKILL'));
         socket.send('OK');

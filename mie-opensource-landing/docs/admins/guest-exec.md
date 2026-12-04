@@ -16,7 +16,7 @@ mieweb exec --site 1 --container 42 -- sh -c 'apt-get update && apt-get install 
 | --- | --- |
 | Node type | Proxmox only. Docker and dummy nodes return `exec_unavailable`. |
 | Console mode | The container's `cmode` must be `shell`. Manager sets it on new containers (see below). |
-| Node credentials | Additionally needs `VM.Console`, and `VM.Config.Options` to set `cmode`. `root@pam` (see [Nodes](core-concepts/nodes.md#authentication)) has both. |
+| Node credentials | `VM.Audit`, `VM.Console` and `VM.Config.Options` on the container. `root@pam` (see [Nodes](core-concepts/nodes.md#authentication)) has them; API tokens work too. |
 | Guest tools | `sh`, `stty`, `mkdir`, `sleep`, `wc`, `dd` and `od`. Images without a shell (distroless) are unsupported. |
 
 ## Console mode

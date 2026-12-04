@@ -36,25 +36,33 @@ function quoteArg(arg) {
 }
 
 /**
- * Typed into the guest root's login shell. Raw mode stops echo, line
- * editing, control-character handling and CR/LF translation. The \111 escape
- * keeps an echoed copy of this line from matching the ready marker. The line
- * is safe to repeat: a copy read by `sh -s` does the same thing again.
+ * Typed into the guest root's login shell. The leading ^U discards anything
+ * already on the input line. Raw mode stops echo, line editing,
+ * control-character handling and CR/LF translation. The \111 escape keeps an
+ * echoed copy of this line from matching the ready marker.
+ *
+ * The line also works when a `sh -s` from an interrupted exec still owns the
+ * shared session: there the ^U and CR are ordinary bytes, the LF ends the
+ * line, and the trailing `:` absorbs the CR because exec never returns.
  */
 function bootstrapLine(nonce) {
-  return 'stty -echo -icanon -iexten -isig -ixon -icrnl -inlcr -igncr -istrip -opost min 1 time 0; '
-    + `printf 'M\\111EWEB-READY-%s\\n' ${nonce}; exec /bin/sh -s 2>/dev/null\r`;
+  return '\x15stty -echo -icanon -iexten -isig -ixon -icrnl -inlcr -igncr -istrip -opost min 1 time 0; '
+    + `printf 'M\\111EWEB-READY-%s\\n' ${nonce}; exec /bin/sh -s 2>/dev/null; :\r\n`;
 }
 
 /**
  * The script read by `sh -s`. The command's stdin must be /dev/null because
- * the shell reads this script from the terminal. Exiting the shell ends the
- * console session; the resulting SIGHUP stops plain background jobs while
- * processes that detached on purpose (setsid, nohup) keep running.
+ * the shell reads this script from the terminal. Some shells (dash) treat
+ * `sh -s` on a terminal as interactive and give background jobs their own
+ * process group, so job control is turned off and the shell hangs up its own
+ * group at the end, like an SSH session closing: plain background jobs stop
+ * while processes that detached on purpose (setsid, nohup) keep running.
+ * Exiting the shell ends the shared console session.
  */
 function wrapperScript(nonce, argv) {
   const fail = `{ printf '\\nMIEWEB-ERROR-${nonce}\\n'; exit 1; }`;
   return [
+    'set +m',
     `d=/tmp/.mieweb-exec-${nonce}`,
     'umask 077',
     `mkdir "$d" || ${fail}`,
@@ -72,6 +80,8 @@ function wrapperScript(nonce, argv) {
     `dd if="$d/e" bs=${STREAM_LIMIT} count=1 2>/dev/null | od -A n -t x1 -v`,
     `printf 'MIEWEB-END-${nonce}\\n'`,
     'rm -rf "$d"',
+    "trap '' HUP",
+    'kill -s HUP 0',
     'exit "$rc"',
     '',
   ].join('\n');
@@ -119,7 +129,10 @@ class Terminal {
     this.closed = false;
     this.waiters = new Set();
     socket.on('message', (data) => {
-      this.output += Buffer.from(data).toString('latin1');
+      // lxc-attach's host-side terminal keeps output processing on, so every
+      // \n arrives as \r\n even after the guest terminal is raw. Markers and
+      // hex never contain \r, so dropping it is lossless.
+      this.output += Buffer.from(data).toString('latin1').replace(/\r/g, '');
       if (this.output.length > MAX_OUTPUT) socket.terminate();
       this.notify();
     });
@@ -206,9 +219,11 @@ async function openConsole(client, nodeName, vmid) {
 
 async function bootstrap(term, nonce) {
   const deadline = Date.now() + BOOTSTRAP_TIMEOUT_MS;
-  // Typed-ahead input can be discarded while lxc-attach sets up the guest
-  // terminal, so give the shell a moment to start and resend until ready.
-  await term.until(out => out.length > 2, FIRST_OUTPUT_WAIT_MS).catch(() => {});
+  // Input typed before the login shell starts is discarded, so wait for its
+  // prompt (anything besides termproxy's OK and dtach's clear-screen) and
+  // resend until ready. A stale `sh -s` session prints nothing.
+  await term.until(out => out.slice(2).replaceAll('\x1b[H\x1b[J', '').length > 0, FIRST_OUTPUT_WAIT_MS)
+    .catch(() => {});
   for (;;) {
     term.write(bootstrapLine(nonce));
     try {
