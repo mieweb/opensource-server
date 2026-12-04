@@ -16,6 +16,8 @@ import time
 
 STREAM_LIMIT = 65536
 TIME_LIMIT = 30
+# Leave room for the SSH handshake and teardown within Manager's 45s transport budget.
+CONFIG_TIMEOUT = 8
 GUEST_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 STOP_SIGNALS = (signal.SIGHUP, signal.SIGTERM)
 
@@ -193,7 +195,7 @@ def execute(request, site_domain):
         with open(f"/run/lock/lxc/pve-config-{vmid}.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             config = subprocess.run(["/usr/sbin/pct", "config", vmid, "--current", "1"],
-                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5)
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=CONFIG_TIMEOUT)
             if config.returncode:
                 raise Failure("guest_identity_mismatch")
             uid = guest_user(request, config.stdout, site_domain)
