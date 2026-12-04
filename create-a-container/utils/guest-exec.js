@@ -81,7 +81,7 @@ function bootstrapLine(nonce) {
  * encoded; one byte past the limit shows truncation. Exiting the shell ends
  * the shared console session.
  */
-function wrapperScript(nonce, argv) {
+function wrapperScript(nonce, argv, { timeLimitSeconds = TIME_LIMIT_SECONDS } = {}) {
   const fail = `{ printf '\\nMIEWEB-ERROR-${nonce}\\n'; exit 1; }`;
   return [
     '{',
@@ -94,7 +94,7 @@ function wrapperScript(nonce, argv) {
     // The time limit runs in the background and the command in the
     // foreground: shells start background jobs with SIGINT and SIGQUIT
     // ignored, and anything the command left running would inherit that.
-    `( sleep ${TIME_LIMIT_SECONDS}; : >"$d/t"; kill -s KILL "$(cat "$d/p")" ) </dev/null >/dev/null 2>&1 &`,
+    `( sleep ${timeLimitSeconds}; : >"$d/t"; kill -s KILL "$(cat "$d/p")" ) </dev/null >/dev/null 2>&1 &`,
     'w=$!',
     `sh -c 'echo $$ >"$1/p"; shift; exec "$@"' sh "$d" ${argv.map(quoteArg).join(' ')} </dev/null >"$d/o" 2>"$d/e"`,
     'rc=$?',

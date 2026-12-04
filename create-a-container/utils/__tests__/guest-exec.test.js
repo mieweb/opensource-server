@@ -95,6 +95,16 @@ describe('wrapperScript', () => {
     expect(ignored & 0b110n).toBe(0n); // bit 1 = SIGINT, bit 2 = SIGQUIT
   });
 
+  test('kills a command that outlives the time limit', async () => {
+    const started = Date.now();
+    const out = await runSh(wrapperScript(NONCE, ['sh', '-c', 'printf partial; exec sleep 30'], { timeLimitSeconds: 1 }));
+    const { timedOut, result } = parseResult(out, NONCE);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(timedOut).toBe(true);
+    expect(result.exitCode).toBe(137);
+    expect(decode(result.stdout).toString()).toBe('partial');
+  });
+
   test('reports a missing executable as exit 127', async () => {
     const { result } = parseResult(await runSh(wrapperScript(NONCE, ['mieweb-no-such-command'])), NONCE);
     expect(result.exitCode).toBe(127);
