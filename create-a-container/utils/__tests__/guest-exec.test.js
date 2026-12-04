@@ -112,6 +112,7 @@ describe('parseResult', () => {
  */
 function fakeTermproxy({ onInput } = {}) {
   const server = new WebSocket.Server({ port: 0, host: '127.0.0.1' });
+  server.sessionsEnded = 0;
   server.on('connection', (socket) => {
     let shell;
     let pending = Buffer.alloc(0);
@@ -127,7 +128,7 @@ function fakeTermproxy({ onInput } = {}) {
         const relay = (chunk) => socket.send(Buffer.from(chunk.toString('latin1').replace(/\n/g, '\r\n'), 'latin1'));
         shell.stdout.on('data', relay);
         shell.stderr.on('data', relay);
-        shell.on('close', () => socket.close());
+        shell.on('close', () => { server.sessionsEnded += 1; socket.close(); });
         socket.on('close', () => shell.kill('SIGKILL'));
         socket.send('OK');
       }
@@ -172,6 +173,8 @@ describe('executeGuest', () => {
       stdout: Buffer.from('out').toString('base64'), stderr: Buffer.from('err').toString('base64'),
       exitCode: 3, stdoutTruncated: false, stderrTruncated: false,
     });
+    // The console session is over before the caller can release its lease.
+    expect(server.sessionsEnded).toBe(1);
   });
 
   test('refuses a guest whose hostname does not match', async () => {

@@ -19,6 +19,9 @@ const BOOTSTRAP_RETRY_MS = 2_000;
 // itself after this long, so it can't hold the shared console session.
 const UNARMED_SHELL_SECONDS = 10;
 const RESULT_TIMEOUT_MS = (TIME_LIMIT_SECONDS + 10) * 1_000;
+// After the result, wait this long for the console to close: the shell has
+// exited, and the session should be gone before the lease is released.
+const SESSION_END_MS = 5_000;
 // Both streams hex-encoded by od, plus terminal noise before the bootstrap.
 const MAX_OUTPUT = 1024 * 1024;
 // pveproxy rejects client frames over 128 KiB.
@@ -197,6 +200,15 @@ class Terminal {
     });
   }
 
+  /** Resolve once the server closes the console, or after `ms`. */
+  ended(ms) {
+    return new Promise((resolve) => {
+      if (this.closed) return resolve();
+      const timer = setTimeout(resolve, ms);
+      this.socket.once('close', () => { clearTimeout(timer); resolve(); });
+    });
+  }
+
   write(text) {
     const bytes = Buffer.from(text);
     for (let at = 0; at < bytes.length; at += INPUT_CHUNK) {
@@ -299,6 +311,9 @@ async function executeGuest({ node, vmid, hostname, argv, leaseUntil }) {
     term.write(wrapperScript(nonce, argv));
     dispatched = true;
     const outcome = await term.until(out => parseResult(out, nonce), RESULT_TIMEOUT_MS);
+    // The wrapper exits after printing its result, which ends the shared
+    // console session. Let it finish so the next exec gets a new session.
+    await term.ended(SESSION_END_MS);
     if (outcome.error) throw failure(outcome.error);
     if (outcome.timedOut) throw failure('exec_timeout');
     return outcome.result;
