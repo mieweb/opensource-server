@@ -1,0 +1,242 @@
+#!/usr/bin/python3 -I
+"""Forced SSH command installed on a Proxmox node. Protocol v1, one request."""
+import base64
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+STREAM_LIMIT = 65536
+TIME_LIMIT = 30
+GUEST_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+class Failure(Exception):
+    """A public error code. Guest data must never enter node logs."""
+
+
+def validate(request, site_id):
+    if not isinstance(request, dict) or type(request.get("siteId")) is not int or request["siteId"] != site_id:
+        raise Failure("exec_forbidden")
+    vmid = request.get("vmid")
+    if type(vmid) is not int or not 100 <= vmid <= 999999999:
+        raise Failure("guest_identity_mismatch")
+    if type(request.get("containerId")) is not int or request["containerId"] <= 0:
+        raise Failure("guest_identity_mismatch")
+    if not all(isinstance(request.get(k), str) and request[k] for k in ("owner", "hostname", "macAddress")):
+        raise Failure("guest_identity_mismatch")
+    if not re.fullmatch(r"(?:[a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}", request["macAddress"]):
+        raise Failure("guest_identity_mismatch")
+    argv = request.get("argv")
+    if (not isinstance(argv, list) or not 1 <= len(argv) <= 128 or not argv[0]
+            or any(not isinstance(arg, str) or "\0" in arg for arg in argv)
+            or sum(len(arg.encode()) + 1 for arg in argv) > 16384):
+        raise Failure("exec_forbidden")
+
+
+def guest_user(request, config, site_domain):
+    # Proxmox's current config excludes pending changes and snapshot sections.
+    fields = dict(line.split(": ", 1) for line in config.splitlines() if ": " in line)
+    net = dict(part.split("=", 1) for part in fields.get("net0", "").split(",") if "=" in part)
+    # searchdomain is set from Site.internalDomain by Manager provisioning.
+    # The expected value comes from the node's authorized_keys forced command.
+    if not site_domain or fields.get("searchdomain", "").lower() != site_domain.lower():
+        raise Failure("exec_forbidden")
+    if (fields.get("hostname") != request["hostname"]
+            or net.get("hwaddr", "").lower() != request["macAddress"].lower()
+            or fields.get("tags", "").split(";")[0] != request["owner"]):
+        raise Failure("guest_identity_mismatch")
+    if fields.get("unprivileged") != "1" or fields.get("lock") or fields.get("template") == "1":
+        raise Failure("exec_forbidden")
+    # Grants are pinned to this Manager record and guest incarnation. A
+    # transferred or replaced guest cannot inherit the former owner's grant.
+    grant = Path(f"/etc/mieweb/guest-exec-root/{request['siteId']}/{request['containerId']}.json")
+    try:
+        policy = json.loads(grant.read_bytes())
+    except FileNotFoundError:
+        return 1000
+    expected = {key: request[key] for key in ("vmid", "hostname", "macAddress", "owner")}
+    return 0 if policy == expected else 1000
+
+
+def run_in_guest(argv):
+    # liblxc has already entered the guest namespaces and set uid/gid. No
+    # command may start until the node has placed this pid in its job cgroup.
+    os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+    if os.read(0, 1) != b"X":
+        return 126
+    try:
+        os.execvpe(argv[0], argv, {"PATH": GUEST_PATH})
+    except FileNotFoundError:
+        return 127
+    except OSError:
+        return 126
+
+
+def pipe(stack):
+    rfd, wfd = os.pipe()
+    return (stack.enter_context(os.fdopen(rfd, "rb", buffering=0)),
+            stack.enter_context(os.fdopen(wfd, "wb", buffering=0)))
+
+
+def capture(pid, stdout, stderr, kill_group):
+    buffers = {"stdout": bytearray(), "stderr": bytearray()}
+    truncated = {"stdout": False, "stderr": False}
+    deadline = time.monotonic() + TIME_LIMIT
+    with selectors.DefaultSelector() as watch:
+        watch.register(stdout, selectors.EVENT_READ, "stdout")
+        watch.register(stderr, selectors.EVENT_READ, "stderr")
+        pidfd = os.pidfd_open(pid)
+        try:
+            watch.register(pidfd, selectors.EVENT_READ, "exit")
+            while watch.get_map():
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise Failure("exec_timeout")
+                for key, _ in watch.select(left):
+                    if key.data == "exit":
+                        # Once the main process exits, close any inherited
+                        # pipes held by background descendants and drain them.
+                        os.write(kill_group, b"1")
+                        watch.unregister(pidfd)
+                        continue
+                    chunk = os.read(key.fd, 16384)
+                    if not chunk:
+                        watch.unregister(key.fd)
+                        continue
+                    room = STREAM_LIMIT - len(buffers[key.data])
+                    buffers[key.data].extend(chunk[:room])
+                    if len(chunk) > room:
+                        truncated[key.data] = True
+        finally:
+            os.close(pidfd)
+    # Keep pid ownership until the cleanup in execute() has finished.
+    status = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+    code = status.si_status if status.si_code == os.CLD_EXITED else 128 + status.si_status
+    return {"exitCode": code, **{k: base64.b64encode(v).decode("ascii") for k, v in buffers.items()},
+            **{k + "Truncated": v for k, v in truncated.items()}}
+
+
+def cleanup(pid, job, kill_group):
+    try:
+        if kill_group is not None:
+            os.write(kill_group, b"1")
+    finally:
+        # An unreaped child cannot have its pid recycled. Kill it directly as
+        # well in case it requested a move through the guest's service manager.
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        if job:
+            # Dying descendants can briefly keep the cgroup populated.
+            for attempt in range(50):
+                try:
+                    job.rmdir()
+                    break
+                except FileNotFoundError:
+                    break
+                except OSError:
+                    if attempt == 49:
+                        raise
+                    time.sleep(0.01)
+
+
+def execute(request, site_domain):
+    # The node installer can stage Debian's bindings against the liblxc
+    # already shipped by Proxmox, without replacing any Proxmox packages.
+    try:
+        import lxc
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "python"))
+        import lxc
+    vmid = str(request["vmid"])
+    with contextlib.ExitStack() as stack:
+        gate, release = pipe(stack)
+        stdout, out_writer = pipe(stack)
+        stderr, err_writer = pipe(stack)
+        # Share PVE's guest config lock with lifecycle operations. Drop it once
+        # attached: the pid returned by liblxc belongs to this incarnation.
+        with open(f"/run/lock/lxc/pve-config-{vmid}.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            config = subprocess.run(["/usr/sbin/pct", "config", vmid, "--current", "1"],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5)
+            if config.returncode:
+                raise Failure("guest_identity_mismatch")
+            uid = guest_user(request, config.stdout, site_domain)
+            guest = lxc.Container(vmid)
+            if not guest.running:
+                raise Failure("guest_not_running")
+            # Check the live user namespace as well as PVE's config before
+            # running any guest executable, including an approved root command.
+            init = Path(f"/proc/{guest.init_pid}")
+            for name in ("uid_map", "gid_map"):
+                mapping = [tuple(map(int, row.split())) for row in (init / name).read_text().splitlines()]
+                if (any(host == 0 for _, host, _ in mapping)
+                        or not any(first <= uid < first + count for first, _, count in mapping)):
+                    raise Failure("exec_forbidden")
+            pid = guest.attach(run_in_guest, request["argv"], uid=uid, gid=uid, initial_cwd="/",
+                               env_policy=lxc.LXC_ATTACH_CLEAR_ENV, stdin=gate, stdout=out_writer, stderr=err_writer)
+        if pid <= 0:
+            raise Failure("exec_unavailable")
+        job = None
+        kill_group = None
+        started = False
+        try:
+            try:
+                out_writer.close()
+                err_writer.close()
+                # Place the attached process in a fresh cgroup before releasing
+                # stdin. cgroup.kill also reaches descendants that call setsid().
+                membership = Path(f"/proc/{pid}/cgroup").read_text().splitlines()
+                group = next(row[3:] for row in membership if row.startswith("0::/"))
+                if ".." in Path(group).parts or group == "/":
+                    raise Failure("exec_unavailable")
+                job = Path(tempfile.mkdtemp(prefix="mieweb-exec-", dir=Path("/sys/fs/cgroup") / group.lstrip("/")))
+                # Keep descriptors to this cgroup through cleanup, even if the
+                # guest service manager renames its delegated subtree.
+                group_fd = os.open(job, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                stack.callback(os.close, group_fd)
+                kill_group = os.open("cgroup.kill", os.O_WRONLY, dir_fd=group_fd)
+                stack.callback(os.close, kill_group)
+                with os.fdopen(os.open("cgroup.procs", os.O_WRONLY, dir_fd=group_fd), "w") as members:
+                    members.write(str(pid))
+                started = True
+                release.write(b"X")
+                release.close()
+                return capture(pid, stdout, stderr, kill_group)
+            finally:
+                release.close()
+                cleanup(pid, job, kill_group)
+        except Failure:
+            raise
+        except Exception:
+            raise Failure("exec_outcome_unknown" if started else "exec_unavailable") from None
+
+
+def main():
+    if len(sys.argv) != 3 or os.environ.get("SSH_ORIGINAL_COMMAND") != "mieweb-guest-exec":
+        raise Failure("exec_forbidden")
+    raw = sys.stdin.buffer.read(131073)
+    if len(raw) > 131072:
+        raise Failure("exec_forbidden")
+    request = json.loads(raw)
+    validate(request, int(sys.argv[1]))
+    return execute(request, site_domain=sys.argv[2])
+
+
+if __name__ == "__main__":
+    try:
+        reply = main()
+    except Failure as error:
+        reply = {"error": str(error)}
+    except Exception:
+        reply = {"error": "exec_unavailable"}
+    print(json.dumps(reply, separators=(",", ":")))
