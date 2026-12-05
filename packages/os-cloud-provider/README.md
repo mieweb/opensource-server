@@ -12,12 +12,25 @@ Example config: [`examples/mieweb.jsonc`](examples/mieweb.jsonc).
 | --- | --- |
 | `deploy` | `list_containers?hostname=` → `create_container` \| `update_container` (only when config differs) \| `delete_container`+`create_container` when the image or GPU requirement changes; poll `get_job`; `get_container` for the URL, VMID and SSH port; then wait for SSH and sync the worktree (honoring `.gitignore`) into `/opt/app/src` and restart `app.service` over SSH |
 | `destroy` | `delete_container` (the `/mnt/data` volume is retained) |
+| `exec` | Sends the executable and each argument directly to the Manager for a running container. Returns the guest exit status and separate stdout and stderr bytes. |
 | `whoami` | `get_session` |
 | `login` / `logout` | `/api/v1/auth/cli/device` browser approval and outbound HTTPS token polling / `delete_api_key` |
 | `tail` | `get_container` for the SSH port, then `sudo journalctl -u app.service -f` over SSH (`-n/--lines N`, `--no-follow`, `--since <time>`) |
 | `dev` | not implemented (there's no remote dev mode) |
 
 `DeployResult.resources` holds one `{ kind: 'container', binding: <name>, id: <VMID> }`.
+
+With an exec-capable CLI, provider and Manager, run a one-off command using
+the site ID and the Manager container record ID from the guest's Manager URL.
+The Manager record ID can differ from the Proxmox VMID in `DeployResult`.
+
+```sh
+mieweb exec --site 1 --container 12 -- node --version
+```
+
+Exec uses the same Manager login or `MIEWEB_OS_TOKEN` as deploy. It works
+with SSH unpublished. If the connection drops before the result arrives,
+check the guest before retrying a command that changes state.
 
 `login` prints a short verification code and a Manager URL. Open the URL on
 any device, including a phone while the CLI runs on a server over SSH. Check

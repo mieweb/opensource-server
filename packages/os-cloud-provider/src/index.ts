@@ -5,7 +5,7 @@
  * `mieweb deploy --target mieweb` resolves this package from the app's
  * node_modules via `targets.mieweb.provider` and calls `createProvider(env)`.
  *
- * Verbs: deploy, destroy, tail, whoami, login, logout. `deploy` converges the
+ * Verbs: deploy, destroy, exec, tail, whoami, login, logout. `deploy` converges the
  * container through the Manager API (skipped when nothing changed) and then
  * syncs the local worktree into it over its published SSH port (pure-JS
  * SSH via `ssh2`; no local rsync/ssh binaries needed).
@@ -22,6 +22,7 @@ import type { DeployContext, DeployProvider, DeployTarget, ProviderEnv } from '@
 import { login, logout, whoami, type LoginHooks } from './auth.ts';
 import { PROVIDER_NAME } from './config.ts';
 import { deploy, destroy, tail, type ProviderDeps } from './deploy.ts';
+import { exec, type ContainerExecRequest, type ContainerExecResult } from './exec.ts';
 import type { Prompter } from './prompt.ts';
 
 export { PROVIDER_NAME, DEFAULT_IMAGE, DEFAULT_INSTANCE_URL, DATA_VOLUME, ConfigError } from './config.ts';
@@ -48,7 +49,9 @@ export interface ProviderOptions {
 /** The targets this provider serves. */
 export const SUPPORTED_TARGETS: readonly DeployTarget[] = ['mieweb'];
 
-export function createProvider(env: ProviderEnv, options: ProviderOptions = {}): DeployProvider {
+export function createProvider(env: ProviderEnv, options: ProviderOptions = {}): DeployProvider & {
+  exec(ctx: DeployContext, request: ContainerExecRequest): Promise<ContainerExecResult>;
+} {
   const deps: ProviderDeps = {
     env,
     fetch: options.fetch,
@@ -63,6 +66,7 @@ export function createProvider(env: ProviderEnv, options: ProviderOptions = {}):
     supports: (target: DeployTarget) => SUPPORTED_TARGETS.includes(target),
     deploy: (ctx: DeployContext) => deploy(ctx, deps),
     destroy: (ctx: DeployContext) => destroy(ctx, deps),
+    exec: (ctx, request) => exec(ctx, request, deps),
     tail: (ctx: DeployContext) => tail(ctx, deps),
     whoami: (ctx: DeployContext) => whoami(ctx, deps),
     login: (ctx: DeployContext) => login(ctx, deps, options.login),

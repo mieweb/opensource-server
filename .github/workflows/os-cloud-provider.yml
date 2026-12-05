@@ -9,22 +9,20 @@ on:
     branches: [main]
     paths:
       - 'packages/os-cloud-provider/**'
-      - 'create-a-container/openapi.v1.yaml'
-      - 'create-a-container/app.js'
-      - 'create-a-container/routers/api/v1/cli*auth*.js'
-      - 'create-a-container/routers/api/v1/__tests__/cli*auth*.test.js'
-      - 'create-a-container/package*.json'
+      # Any Manager server change can affect the API the provider calls or the
+      # Manager tests run below. Changes to the React client alone can't.
+      - 'create-a-container/**'
+      - '!create-a-container/client/**'
       - 'agent/templates/nginx.conf.ejs'
       - 'agent/test/nginx-template.test.js'
       - '.github/workflows/os-cloud-provider.yml'
   pull_request:
     paths:
       - 'packages/os-cloud-provider/**'
-      - 'create-a-container/openapi.v1.yaml'
-      - 'create-a-container/app.js'
-      - 'create-a-container/routers/api/v1/cli*auth*.js'
-      - 'create-a-container/routers/api/v1/__tests__/cli*auth*.test.js'
-      - 'create-a-container/package*.json'
+      # Any Manager server change can affect the API the provider calls or the
+      # Manager tests run below. Changes to the React client alone can't.
+      - 'create-a-container/**'
+      - '!create-a-container/client/**'
       - 'agent/templates/nginx.conf.ejs'
       - 'agent/test/nginx-template.test.js'
       - '.github/workflows/os-cloud-provider.yml'
@@ -59,7 +57,7 @@ jobs:
       - run: pnpm build
 
       - run: npm ci --prefix ../../create-a-container
-      - run: npm test --prefix ../../create-a-container -- --runInBand --testPathPatterns='cli-(device-)?auth\.test\.js$'
+      - run: npm test --prefix ../../create-a-container -- --runInBand --testPathPatterns='(cli-(device-)?auth|containers\.exec|guest-exec)\.test\.js$'
       - run: pnpm test:auth-integration
       - run: npm ci --prefix ../../agent
       - run: node --test ../../agent/test/nginx-template.test.js

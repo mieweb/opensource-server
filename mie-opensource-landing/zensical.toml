@@ -49,6 +49,7 @@ nav = [
       { "OIDC Single Sign-On" = "admins/oidc.md" },
       { "LDAP Authentication" = "admins/ldap-servers.md" },
       { "Deploying Agents" = "admins/deploying-agents.md" },
+      { "Guest Exec" = "admins/guest-exec.md" },
       { "Kernel Keyring" = "admins/kernel-keyring.md" },
       { "NVIDIA Container Toolkit" = "admins/nvidia-container-toolkit.md" },
     ] },

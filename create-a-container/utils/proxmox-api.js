@@ -1,5 +1,6 @@
 const axios = require('axios');
 const { URL } = require('url');
+const WebSocket = require('ws');
 const { generateVmid } = require('./vmid');
 
 /**
@@ -186,11 +187,58 @@ class ProxmoxApi {
    * Get container configuration
    * @param {string} node 
    * @param {number} vmid 
+   * @param {object} [opts]
+   * @param {boolean} [opts.current] - Return the values in effect instead of
+   *   the values with pending (applied on restart) changes merged in
    * @returns {Promise<object>} - The API response data
    */
-  async lxcConfig(node, vmid) {
-    const response = await axios.get(`${this.baseUrl}/api2/json/nodes/${node}/lxc/${vmid}/config`, this.options);
+  async lxcConfig(node, vmid, { current = false } = {}) {
+    const response = await axios.get(`${this.baseUrl}/api2/json/nodes/${node}/lxc/${vmid}/config`, {
+      ...this.options,
+      ...(current && { params: { current: 1 } }),
+    });
     return response.data.data;    
+  }
+
+  /**
+   * Start a console proxy for an LXC container. The console runs the command
+   * selected by the container's `cmode` and is joined with
+   * openLxcTermSocket() within 10 seconds.
+   * @param {string} node - The node name
+   * @param {number} vmid - The container VMID
+   * @returns {Promise<{user: string, ticket: string, port: number, upid: string}>}
+   */
+  async lxcTermproxy(node, vmid) {
+    const response = await axios.post(
+      `${this.baseUrl}/api2/json/nodes/${node}/lxc/${vmid}/termproxy`,
+      {},
+      this.options
+    );
+    return response.data.data;
+  }
+
+  /**
+   * Connect to a console proxy started by lxcTermproxy(). The socket speaks
+   * the termproxy protocol: send `<user>:<ticket>\n`, wait for `OK`, then
+   * frame input as `0:<byteLength>:<bytes>`. Output arrives unframed.
+   * @param {string} node - The node name
+   * @param {number} vmid - The container VMID
+   * @param {{port: number, ticket: string}} proxy - From lxcTermproxy()
+   * @param {object} [opts]
+   * @param {number} [opts.handshakeTimeout=10000] - ms to wait for the upgrade
+   * @returns {WebSocket} - An unopened `ws` WebSocket
+   */
+  openLxcTermSocket(node, vmid, { port, ticket }, { handshakeTimeout = 10_000 } = {}) {
+    const url = new URL(`${this.baseUrl}/api2/json/nodes/${node}/lxc/${vmid}/vncwebsocket`);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.searchParams.set('port', String(port));
+    url.searchParams.set('vncticket', ticket);
+    const { Authorization, Cookie } = this.options.headers ?? {};
+    return new WebSocket(url, 'binary', {
+      handshakeTimeout,
+      headers: { ...(Authorization && { Authorization }), ...(Cookie && { Cookie }) },
+      ...(url.protocol === 'wss:' && this.options.httpsAgent && { agent: this.options.httpsAgent }),
+    });
   }
 
   /**
