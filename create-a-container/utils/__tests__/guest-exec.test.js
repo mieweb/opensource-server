@@ -1,7 +1,9 @@
 const fs = require('node:fs');
-const { spawn, execFileSync } = require('node:child_process');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn, spawnSync, execFileSync } = require('node:child_process');
 const WebSocket = require('ws');
-const { executeGuest, bootstrapLine, wrapperScript, parseResult } = require('../guest-exec');
+const { executeGuest, bootstrapLine, wrapperScript, guestUserScript, parseResult } = require('../guest-exec');
 
 const NONCE = '0123456789abcdef0123456789abcdef';
 
@@ -111,6 +113,54 @@ describe('wrapperScript', () => {
   });
 });
 
+// Exercise the real credential transition when the test host can act as guest root.
+const linuxSudoTest = process.platform === 'linux' && process.getuid() === 0 &&
+  spawnSync('sudo', ['-n', '-H', '-u', 'nobody', '--', 'true']).status === 0 ? test : test.skip;
+
+describe('guestUserScript with sudo', () => {
+  let dir;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mieweb-guest-user-'));
+    // Both root and the target user must be able to create the test file.
+    fs.chmodSync(dir, 0o777);
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  linuxSudoTest('runs with the guest UID, preserves argv, and creates files owned by the guest user', async () => {
+    const uid = Number(execFileSync('id', ['-u', 'nobody'], { encoding: 'utf8' }));
+    const file = path.join(dir, 'created');
+    const args = ["it's two words", '$HOME *', '', 'fs\x1csep', 'line\nbreak'];
+    const command = 'touch "$1" || exit 1; shift; id -un; printf "%s|" "$@"; printf failure >&2; exit 23';
+    const out = await runSh(guestUserScript(NONCE, 'nobody', ['sh', '-c', command, 'guest', file, ...args]));
+    const { result, guestUid } = parseResult(out, NONCE);
+
+    expect(guestUid).toBe(uid);
+    expect(fs.statSync(file).uid).toBe(uid);
+    expect(result.exitCode).toBe(23);
+    expect(decode(result.stdout).toString()).toBe(`nobody\n${args.map(arg => `${arg}|`).join('')}`);
+    expect(decode(result.stderr).toString()).toBe('failure');
+  });
+
+  linuxSudoTest('refuses a missing guest account before dispatch', async () => {
+    const file = path.join(dir, 'unexpected');
+    const out = await runSh(guestUserScript(NONCE, 'mieweb-no-such-guest-account', ['touch', file]));
+    expect(parseResult(out, NONCE)).toEqual({ error: 'guest_user_unavailable' });
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  linuxSudoTest('stops the guest process when its time limit expires', async () => {
+    const script = 'echo $$; exec sleep 60';
+    const out = await runSh(guestUserScript(NONCE, 'nobody', ['sh', '-c', script], { timeLimitSeconds: 1 }));
+    const { timedOut, result } = parseResult(out, NONCE);
+    expect(timedOut).toBe(true);
+    expect(result.exitCode).toBe(137);
+    const pid = Number(decode(result.stdout).toString().trim());
+    expect(pid).toBeGreaterThan(1);
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+  });
+});
+
 describe('parseResult', () => {
   test('waits for a complete result and ignores markers with another nonce', () => {
     expect(parseResult('MIEWEB-BEGIN-other 0 0 0 0\nMIEWEB-SPLIT-other\nMIEWEB-END-other\n', NONCE)).toBeNull();
@@ -129,7 +179,7 @@ describe('parseResult', () => {
  * then unframes `0:<len>:<bytes>` input into a shell standing in for the
  * guest's console. Output is relayed unframed.
  */
-function fakeTermproxy({ onInput } = {}) {
+function fakeTermproxy({ onInput, env = process.env } = {}) {
   const server = new WebSocket.Server({ port: 0, host: '127.0.0.1' });
   server.sessionsEnded = 0;
   server.on('connection', (socket) => {
@@ -142,7 +192,7 @@ function fakeTermproxy({ onInput } = {}) {
         if (newline < 0) return;
         if (pending.subarray(0, newline).toString() !== 'root@pam:TICKET') return socket.close();
         pending = pending.subarray(newline + 1);
-        shell = spawn('/bin/sh', [], { stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+        shell = spawn('/bin/sh', [], { env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
         // Like lxc-attach's host terminal, output processing turns \n into \r\n.
         const relay = (chunk) => socket.send(Buffer.from(chunk.toString('latin1').replace(/\n/g, '\r\n'), 'latin1'));
         shell.stdout.on('data', relay);
@@ -180,26 +230,74 @@ function fakeNode(server, config = {}) {
 
 describe('executeGuest', () => {
   let server;
+  let guestTools;
+
+  // Exercise the transport independently of host sudoers and the Jest user's UID.
+  beforeAll(() => {
+    guestTools = fs.mkdtempSync(path.join(os.tmpdir(), 'mieweb-guest-tools-'));
+    const addTool = (name, body) => fs.writeFileSync(path.join(guestTools, name), body, { mode: 0o755 });
+    addTool('sudo', '#!/bin/sh\n[ "$1 $2 $3 $4 $5" = "-n -H -u guest-user --" ] || exit 1\nshift 5\nexport TEST_GUEST_USER=guest-user\nexec "$@"\n');
+    addTool('id', `#!/bin/sh
+[ "$TEST_GUEST_USER" = guest-user ] || exit 1
+case "$1" in
+  -u) echo "\${TEST_GUEST_UID:-1777}" ;;
+  -un) echo "\${TEST_GUEST_NAME:-guest-user}" ;;
+  *) exit 1 ;;
+esac
+`);
+    if (process.platform === 'darwin') {
+      addTool('setsid', `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const [cmd, ...args] = process.argv.slice(3); // skip --wait
+process.exit(spawnSync(cmd, args, { detached: true, stdio: 'inherit' }).status ?? 1);
+`);
+      addTool('timeout', '#!/bin/sh\nshift 3\nexec "$@"\n');
+    }
+  });
+  afterAll(() => fs.rmSync(guestTools, { recursive: true, force: true }));
   afterEach(() => new Promise((resolve) => server.close(resolve)));
 
-  test('runs a command through the termproxy console', async () => {
-    server = await fakeTermproxy();
+  test('runs a command through the termproxy console as the requested guest user', async () => {
+    server = await fakeTermproxy({ env: { ...process.env, PATH: `${guestTools}:${process.env.PATH}` } });
     const { node } = fakeNode(server);
     const result = await executeGuest({
-      node, vmid: 701, hostname: 'web', leaseUntil: lease(), argv: ['sh', '-c', 'printf out; printf err >&2; exit 3'],
+      node, vmid: 701, hostname: 'web', guestUser: 'guest-user', leaseUntil: lease(), argv: ['sh', '-c', 'printf out; printf err >&2; exit 3'],
     });
     expect(result).toEqual({
       stdout: Buffer.from('out').toString('base64'), stderr: Buffer.from('err').toString('base64'),
-      exitCode: 3, stdoutTruncated: false, stderrTruncated: false,
+      exitCode: 3, stdoutTruncated: false, stderrTruncated: false, guestUid: 1777,
     });
     // The console session is over before the caller can release its lease.
     expect(server.sessionsEnded).toBe(1);
   });
 
+  test.each([
+    ['UID zero', { TEST_GUEST_UID: '0' }],
+    ['another account', { TEST_GUEST_NAME: 'other' }],
+  ])('refuses a credential switch to %s without executing the payload', async (_label, mismatch) => {
+    const env = { ...process.env, ...mismatch, PATH: `${guestTools}:${process.env.PATH}` };
+    server = await fakeTermproxy({ env });
+    const { node } = fakeNode(server);
+    const marker = path.join(guestTools, 'unexpected');
+    await expect(executeGuest({
+      node, vmid: 701, hostname: 'web', guestUser: 'guest-user', argv: ['touch', marker], leaseUntil: lease(),
+    })).rejects.toMatchObject({ code: 'guest_user_unavailable' });
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  test.each(['root', '#0', '-u', '', undefined])('refuses the guest login %p before opening the console', async (guestUser) => {
+    server = await fakeTermproxy();
+    const { node, client } = fakeNode(server);
+    await expect(executeGuest({
+      node, vmid: 701, hostname: 'web', guestUser, argv: ['id'], leaseUntil: lease(),
+    })).rejects.toMatchObject({ code: 'guest_user_unavailable' });
+    expect(client.lxcTermproxy).not.toHaveBeenCalled();
+  });
+
   test('refuses a guest whose hostname does not match', async () => {
     server = await fakeTermproxy();
     const { node, client } = fakeNode(server, { hostname: 'other' });
-    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'], leaseUntil: lease() }))
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', guestUser: 'guest-user', argv: ['id'], leaseUntil: lease() }))
       .rejects.toMatchObject({ code: 'guest_identity_mismatch' });
     expect(client.lxcTermproxy).not.toHaveBeenCalled();
   });
@@ -207,7 +305,7 @@ describe('executeGuest', () => {
   test('switches a running guest to shell mode and asks for a restart', async () => {
     server = await fakeTermproxy();
     const { node, client } = fakeNode(server, { cmode: undefined });
-    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'], leaseUntil: lease() }))
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', guestUser: 'guest-user', argv: ['id'], leaseUntil: lease() }))
       .rejects.toMatchObject({ code: 'exec_restart_required' });
     expect(client.updateLxcConfig).toHaveBeenCalledWith('pve1', 701, { cmode: 'shell' });
     expect(client.lxcTermproxy).not.toHaveBeenCalled();
@@ -216,7 +314,7 @@ describe('executeGuest', () => {
   test('refuses a stopped guest', async () => {
     server = await fakeTermproxy();
     const { node } = fakeNode(server, { status: 'stopped' });
-    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'], leaseUntil: lease() }))
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', guestUser: 'guest-user', argv: ['id'], leaseUntil: lease() }))
       .rejects.toMatchObject({ code: 'guest_not_running' });
   });
 
@@ -229,14 +327,34 @@ describe('executeGuest', () => {
       },
     });
     const { node } = fakeNode(server);
-    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'], leaseUntil: lease() }))
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', guestUser: 'guest-user', argv: ['id'], leaseUntil: lease() }))
       .rejects.toMatchObject({ code: 'exec_outcome_unknown' });
+  });
+
+  test('keeps the outcome unknown if the console closes after the guest result but before the root session ends', async () => {
+    server = await fakeTermproxy({
+      onInput(bytes, socket) {
+        const match = bytes.toString().match(/MIEWEB-SESSION-END-([0-9a-f]{32})/);
+        if (!match) return true;
+        const nonce = match[1];
+        const result = [
+          `MIEWEB-USER-${nonce} 1777`, `MIEWEB-BEGIN-${nonce} 0 0 0 0`,
+          `MIEWEB-SPLIT-${nonce}`, `MIEWEB-END-${nonce}`, '',
+        ].join('\n');
+        socket.send(result, () => socket.close());
+        return false;
+      },
+    });
+    const { node } = fakeNode(server);
+    await expect(executeGuest({
+      node, vmid: 701, hostname: 'web', guestUser: 'guest-user', argv: ['id'], leaseUntil: lease(),
+    })).rejects.toMatchObject({ code: 'exec_outcome_unknown' });
   });
 
   test('does not open the console when the lease would expire first', async () => {
     server = await fakeTermproxy();
     const { node, client } = fakeNode(server);
-    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'], leaseUntil: lease(30) }))
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', guestUser: 'guest-user', argv: ['id'], leaseUntil: lease(30) }))
       .rejects.toMatchObject({ code: 'exec_unavailable' });
     expect(client.lxcTermproxy).not.toHaveBeenCalled();
   });
@@ -245,7 +363,7 @@ describe('executeGuest', () => {
     server = await fakeTermproxy();
     const { node, client } = fakeNode(server);
     client.lxcTermproxy.mockResolvedValue({ user: 'root@pam', ticket: 'WRONG', port: server.address().port });
-    await expect(executeGuest({ node, vmid: 701, hostname: 'web', argv: ['id'], leaseUntil: lease() }))
+    await expect(executeGuest({ node, vmid: 701, hostname: 'web', guestUser: 'guest-user', argv: ['id'], leaseUntil: lease() }))
       .rejects.toMatchObject({ code: 'exec_unavailable' });
   });
 });

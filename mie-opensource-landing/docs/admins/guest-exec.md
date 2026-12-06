@@ -1,11 +1,11 @@
 # Guest Exec
 
-`mieweb exec` runs one command as root in a running Proxmox container, for its owner or an admin. Manager uses only the node's Proxmox API (the `termproxy` console), so nothing is installed on the Proxmox hosts or in the guest, and the guest needs no SSH.
+`mieweb exec` lets a container owner or a Manager admin run a command in a running Proxmox container. Manager connects through the node's `termproxy` console and uses `sudo` to start the command as the signed-in caller's Linux account. The guest needs no SSH access.
 
 ```sh
 mieweb login
-mieweb exec --site 1 --container 42 -- id
-mieweb exec --site 1 --container 42 -- sh -c 'apt-get update && apt-get install -y curl'
+mieweb exec --site 1 --container 42 -- id -un
+mieweb exec --site 1 --container 42 -- id -u
 ```
 
 `--container` is the Manager container ID, not the Proxmox VMID. Each word after `--` is passed as one argument, without shell interpretation. Call `sh -c` explicitly for shell syntax.
@@ -17,7 +17,12 @@ mieweb exec --site 1 --container 42 -- sh -c 'apt-get update && apt-get install 
 | Node type | Proxmox only. Docker and dummy nodes return `exec_unavailable`. |
 | Console mode | The container's `cmode` must be `shell`. Manager sets it on new containers (see below). |
 | Node credentials | `VM.Audit`, `VM.Console` and `VM.Config.Options` on the container. `root@pam` (see [Nodes](core-concepts/nodes.md#authentication)) has them; API tokens work too. |
-| Guest tools | `sh`, `stty`, `mkdir`, `sleep`, `cat`, `wc`, `dd` and `od`. Images without a shell (distroless) are unsupported. |
+| Guest account | The guest must resolve the caller's exact Manager username to a non-root Linux account. The guest's numeric UID may differ from the Manager UID. This also applies to admins running commands in someone else's container and to the owner of a Manager API key. |
+| Guest tools | `sudo`, util-linux `setsid`, `timeout`, `id`, `sh`, `stty`, `mkdir`, `sleep`, `cat`, `wc`, `dd` and `od`. Images without a shell (distroless) are unsupported. |
+
+If the guest account is missing, has a different name, resolves to UID 0, or `sudo` refuses the switch, Manager returns `guest_user_unavailable` before running the command. Check the guest's local account, directory service, and sudo configuration. A guest missing `sudo`, `setsid`, `timeout`, or `id` returns `exec_unavailable`.
+
+For a command that previously depended on implicit root, request elevation explicitly, for example `mieweb exec --site 1 --container 42 -- sudo -n apt-get update`. The guest's sudo policy must allow that command without a password prompt. The supplied base image grants passwordless sudo to members of `ldapusers`.
 
 ## Console mode
 
@@ -32,14 +37,14 @@ Proxmox applies a `cmode` change to a running container only after it restarts. 
 
 | Item | Behavior |
 | --- | --- |
-| User | Guest root, in `/`, with stdin from `/dev/null` |
+| User | The caller's matching guest account, in `/`, with stdin from `/dev/null` and no controlling terminal |
 | Time limit | 30 seconds, after which the command is killed (`exec_timeout`) |
 | Output | First 64 KiB of stdout and stderr each, reported separately with truncation flags |
 | Exit status | Returned as-is. A nonzero exit is still HTTP 200. Killed by a signal: 128 + signal number. |
 | Arguments | At most 128 arguments and 16 KiB in total, no NUL bytes |
 | Background processes | When the command returns, plain `&` jobs receive SIGHUP. Processes started with `setsid`, `nohup` or a service manager keep running. Their stdout and stderr stay attached to the command's capture files, which are deleted after the exec but keep using disk while written to, so redirect a long-running process's output (for example `nohup app >/var/log/app.log 2>&1 &`) or start it with a service manager. |
 | Concurrency | One command per container at a time, across all Manager processes (`exec_busy`). If the outcome is unknown (the connection dropped after the command was sent), or the Manager process died, the container stays busy until the claim expires after 150 seconds. |
-| Audit | Manager logs the caller, container, timing and outcome. Arguments and output are not logged. |
+| Audit | Manager logs the caller's Manager UID, the effective guest identity for a completed command, the container, timing, and outcome. Arguments and output are not logged. |
 
 If the connection drops after the command was sent, the result is `exec_outcome_unknown`. Check the container's state before running a command that changes state again.
 

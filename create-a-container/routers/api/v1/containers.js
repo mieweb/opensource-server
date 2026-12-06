@@ -421,6 +421,7 @@ const execErrors = new Map([
   ['exec_restart_required', [409, 'Restart the guest to enable command execution']],
   ['guest_not_running', [409, 'The guest is not running']],
   ['guest_identity_mismatch', [409, 'The running guest identity could not be verified']],
+  ['guest_user_unavailable', [409, 'The command could not be run as the authenticated guest user']],
   ['exec_timeout', [504, 'Guest execution timed out']],
   ['exec_outcome_unknown', [502, 'The guest command outcome is unknown']],
 ]);
@@ -456,9 +457,7 @@ router.post('/:id/exec', asyncHandler(async (req, res) => {
   };
   res.set('Cache-Control', 'no-store');
   try {
-    // Look up only the stable numerical account ID for the audit record.
-    // A bearer-authenticated session also holds the credential's ORM record.
-    const caller = await User.findOne({ where: { uid: req.session.user }, attributes: ['uidNumber'], raw: true });
+    const caller = await User.findOne({ where: { uid: req.session.user }, attributes: ['uid', 'uidNumber'], raw: true });
     if (!Number.isSafeInteger(caller?.uidNumber)) throw new ApiError(403, 'forbidden', 'Unknown Manager account');
     audit.callerUidNumber = caller.uidNumber;
     if (![req.params.siteId, req.params.id].every(id => /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)))) {
@@ -467,6 +466,7 @@ router.post('/:id/exec', asyncHandler(async (req, res) => {
     const { site, container } = await loadContainerForSession(siteId, containerId, req.session, { requireManage: true });
     if (container.siteId !== site.id) throw new ApiError(404, 'not_found', 'Container not found');
     const argv = readExecArgs(req);
+    audit.requestedGuestUser = caller.uid;
     if (container.node.nodeType !== 'proxmox') throw new ApiError(501, 'exec_unavailable', 'Guest execution is unavailable on this node');
     if (!container.containerId) throw new ApiError(409, 'guest_not_running', 'The guest has not been provisioned');
     const vmid = Number(container.containerId);
@@ -482,7 +482,7 @@ router.post('/:id/exec', asyncHandler(async (req, res) => {
     let keepLease = false;
     try {
       result = await executeGuest({
-        node: container.node, vmid, hostname: container.hostname, argv, leaseUntil: lease,
+        node: container.node, vmid, hostname: container.hostname, argv, guestUser: caller.uid, leaseUntil: lease,
       });
     } catch (err) {
       const code = execErrors.has(err?.code) ? err.code : 'exec_outcome_unknown';
@@ -495,9 +495,11 @@ router.post('/:id/exec', asyncHandler(async (req, res) => {
     } finally {
       if (!keepLease) await container.releaseExecLease(lease);
     }
+    const { guestUid, ...commandResult } = result;
     audit.outcome = 'exited';
-    audit.exitCode = result.exitCode;
-    return ok(res, result);
+    audit.guestUid = guestUid;
+    audit.exitCode = commandResult.exitCode;
+    return ok(res, commandResult);
   } catch (err) {
     const safe = err instanceof ApiError ? err : new ApiError(500, 'internal_error', 'Internal server error');
     audit.outcome = safe.code;

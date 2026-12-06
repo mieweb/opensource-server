@@ -1307,10 +1307,13 @@ paths:
     post:
       operationId: exec_container
       tags: [Containers]
-      summary: Run one command as root in a running guest (owner/admin)
+      summary: Run one command in a running guest as the authenticated caller (owner/admin)
       description: >-
         Proxmox guests only. The command runs through the Proxmox console API,
-        so the guest needs no SSH route, but it needs a POSIX `sh`. The
+        so the guest needs no SSH route. It needs a POSIX `sh`, `sudo`,
+        `setsid`, `timeout`, and a non-root Linux account with the caller's exact Manager
+        username. Guest and Manager numeric UIDs can differ. The Manager
+        selects this account for both owners and admins. The
         executable and its arguments are passed as separate words, without
         shell interpretation. The first call on a guest created before this
         feature switches its console mode and returns `exec_restart_required`;
@@ -1357,9 +1360,9 @@ paths:
         '401': { description: Authentication required }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: 'Guest is stopped (guest_not_running), its hostname does not match (guest_identity_mismatch), another command is running in it (exec_busy), or it must be restarted once to enable exec (exec_restart_required)' }
+        '409': { description: 'Guest is stopped (guest_not_running), its hostname does not match (guest_identity_mismatch), its matching non-root caller account is unavailable (guest_user_unavailable), another command is running in it (exec_busy), or it must be restarted once to enable exec (exec_restart_required)' }
         '415': { description: Expected application/json }
-        '501': { description: Execution is unavailable on this node }
+        '501': { description: Execution is unavailable on this node or the guest lacks required tools such as sudo or setsid (exec_unavailable) }
         '502': { description: Guest command outcome is unknown }
         '504': { description: Guest command timed out }
   /sites/{siteId}/containers/{id}/collaborators:
