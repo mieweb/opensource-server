@@ -58,25 +58,14 @@ module.exports = {
 
       // 4. Make siteId NOT NULL. On SQLite this rebuilds the table, which
       //    relies on patches/sequelize+6.37.8.patch to keep serviceId's
-      //    ON DELETE CASCADE.
+      //    ON DELETE CASCADE. Don't pass `references` here: on Postgres,
+      //    changeColumn would add a second foreign key (sequelize#17962).
       await queryInterface.changeColumn(
         'TransportServices',
         'siteId',
         { type: Sequelize.INTEGER, allowNull: false },
         { transaction },
       );
-
-      // Remove duplicate FK constraints (Sequelize changeColumn bug on
-      // Postgres, see 20260218000001-container-site-scoped-constraints.js).
-      const fks = await queryInterface.getForeignKeyReferencesForTable('TransportServices', { transaction });
-      const seen = new Set();
-      for (const fk of fks) {
-        const key = `${fk.columnName}->${fk.referencedTableName}.${fk.referencedColumnName}`;
-        if (seen.has(key) && fk.constraintName) {
-          await queryInterface.removeConstraint('TransportServices', fk.constraintName, { transaction });
-        }
-        seen.add(key);
-      }
 
       // 5. Add the site-scoped unique index.
       await queryInterface.addIndex('TransportServices', ['siteId', 'protocol', 'externalPort'], {
