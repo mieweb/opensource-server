@@ -9,8 +9,12 @@ module.exports = (sequelize, DataTypes) => {
     }
 
     // Find the next available external port for the given protocol in the specified range,
-    // scoped to a specific site.
+    // scoped to a specific site. Each site has its own proxy and external IP, so the same
+    // port may be in use on different sites.
     static async nextAvailablePortInRange(protocol, minPort, maxPort, siteId, transaction = null) {
+      if (!Number.isInteger(siteId)) {
+        throw new TypeError(`nextAvailablePortInRange requires an integer siteId (got ${siteId})`);
+      }
       const queryOptions = {
         where: {
           protocol: protocol,
@@ -53,13 +57,16 @@ module.exports = (sequelize, DataTypes) => {
       },
       onDelete: 'CASCADE'
     },
+    // Denormalized from Service -> Container so ports can be unique per site.
     siteId: {
       type: DataTypes.INTEGER,
       allowNull: false,
       references: {
         model: 'Sites',
         key: 'id'
-      }
+      },
+      onUpdate: 'CASCADE',
+      onDelete: 'RESTRICT'
     },
     protocol: {
       type: DataTypes.ENUM('tcp', 'udp'),
