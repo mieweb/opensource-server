@@ -48,14 +48,36 @@ describe('wrapperScript', () => {
   });
 
   test('hangs up plain background jobs but leaves detached processes running', async () => {
-    const script = 'sleep 7101 & setsid sleep 7202 & nohup sleep 7303 >/dev/null 2>&1 &';
-    await runSh(wrapperScript(NONCE, ['sh', '-c', script]));
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    const sleeps = execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' })
-      .split('\n').map((line) => line.trim().split(/\s+/))
-      .filter(([, cmd, arg]) => cmd === 'sleep' && /^7[123]0[123]$/.test(arg));
-    for (const [pid] of sleeps) process.kill(Number(pid), 'SIGKILL');
-    expect(sleeps.map(([, , arg]) => arg).sort()).toEqual(['7202', '7303']);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mieweb-hangup-'));
+    const hold = path.join(dir, 'hold');
+    const worker = `
+      trap 'echo hup > "$0.result"; exit 0' HUP
+      touch "$0.ready"
+      while [ -f hold ]; do sleep 0.02; done
+      echo survived > "$0.result"
+    `;
+    // Each child reports ready after setsid/nohup has taken effect. Only
+    // then can the foreground command exit and let the wrapper send SIGHUP.
+    const start = `
+      cd "$1" || exit 1
+      sh -c "$2" plain &
+      setsid sh -c "$2" session &
+      nohup sh -c "$2" nohup >/dev/null 2>&1 &
+      until [ -f plain.ready ] && [ -f session.ready ] && [ -f nohup.ready ]; do sleep 0.02; done
+    `;
+    try {
+      fs.writeFileSync(hold, '');
+      const out = await runSh(wrapperScript(NONCE, ['sh', '-c', start, 'sh', dir, worker], { timeLimitSeconds: 3 }));
+      expect(parseResult(out, NONCE).result.exitCode).toBe(0);
+      fs.unlinkSync(hold);
+      execFileSync('sh', ['-c', 'until [ -s plain.result ] && [ -s session.result ] && [ -s nohup.result ]; do sleep 0.02; done'],
+        { cwd: dir, timeout: 3000 });
+      for (const [name, outcome] of [['plain', 'hup'], ['session', 'survived'], ['nohup', 'survived']]) {
+        expect(fs.readFileSync(path.join(dir, name + '.result'), 'utf8').trim()).toBe(outcome);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('runs nothing from a wrapper that arrives incomplete', async () => {
