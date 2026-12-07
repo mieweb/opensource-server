@@ -8,12 +8,13 @@ copyright = "&copy; Medical Informatics Engineering"
 
 nav = [
   { "Home" = "index.md" },
-  { "Create a Container" = "https://manager.os.mieweb.org" },
+  { "Create a Container" = "users/creating-containers/web-gui.md" },
   { "Launchpad" = "https://github.com/marketplace/actions/mieweb-launchpad" },
   { "Documentation" = [
     { "Introduction" = "intro.md" },
     { "Users" = [
       { "Getting Started" = "users/getting-started.md" },
+      { "Deploy with an agent" = "skills/mieweb-os/SKILL.md" },
       { "Creating Containers" = [
         { "Web GUI" = "users/creating-containers/web-gui.md" },
         { "API with curl" = "users/creating-containers/command-line.md" },
@@ -48,6 +49,7 @@ nav = [
       { "OIDC Single Sign-On" = "admins/oidc.md" },
       { "LDAP Authentication" = "admins/ldap-servers.md" },
       { "Deploying Agents" = "admins/deploying-agents.md" },
+      { "Guest Exec" = "admins/guest-exec.md" },
       { "Kernel Keyring" = "admins/kernel-keyring.md" },
       { "NVIDIA Container Toolkit" = "admins/nvidia-container-toolkit.md" },
     ] },

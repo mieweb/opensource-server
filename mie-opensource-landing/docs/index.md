@@ -24,6 +24,19 @@ GitHub Actions CI/CD.
 
     [:octicons-arrow-right-24: Get started](users/getting-started.md)
 
+-   :material-console:{ .lg .middle } **Deploy with an agent**
+
+    ---
+
+    <!-- Escape the dot in the raw URL so Zensical keeps it out of its .md-to-HTML rewrite. -->
+    Give your agent this homepage and the application repository. Start with the <a href="skills/mieweb-os/SKILL%2Emd">deployment instructions (raw Markdown)</a> to choose a deployment method, connect to this cluster, and verify the application.
+
+    Cluster Manager: [{{ manager_url }}]({{ manager_url }})
+
+    [:octicons-arrow-right-24: Read the deployment guide in your browser](skills/mieweb-os/SKILL.md)
+
+    <a href="skills/mieweb-os.zip" download>Download the installable skill</a>
+
 -   :material-server-network:{ .lg .middle } **Admins**
 
     ---

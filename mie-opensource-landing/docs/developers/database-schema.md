@@ -86,6 +86,7 @@ erDiagram
         string ipv4Address UK
         string aiContainer
         boolean nvidiaRequested "default: false"
+        date execLeaseUntil "nullable; guest exec claim"
     }
 
     Services {
@@ -261,7 +262,7 @@ Proxmox VE server within a site. `name` must match Proxmox hostname (unique). `i
 Site agent registered by its check-in (`POST /api/v1/agents`, every 30s). Unique composite index on `(siteId, hostname)`. `services` stores the per-service status reported by the agent (`{ nginx: { state, lastApply }, ... }`); `lastCheckinAt` drives the online/offline health shown on the web client's Agents page. Belongs to Site. See [agent](agent.md).
 
 ### Container
-LXC container on a Proxmox node. Unique composite index on `(nodeId, containerId)`. `hostname`, `macAddress`, `ipv4Address` globally unique. `nvidiaRequested` indicates GPU passthrough was requested — the container is assigned to an NVIDIA-capable node and the nvidia hookscript is attached. Belongs to Node and optionally to a Job.
+LXC container on a Proxmox node. Unique composite index on `(nodeId, containerId)`. `hostname`, `macAddress`, `ipv4Address` globally unique. `nvidiaRequested` indicates GPU passthrough was requested — the container is assigned to an NVIDIA-capable node and the nvidia hookscript is attached. `execLeaseUntil` is set while a [guest exec](../admins/guest-exec.md) runs (`claimExecLease`/`releaseExecLease`), so only one command runs per container across all Manager processes; an expired value is a stale claim from a process that died. Belongs to Node and optionally to a Job.
 
 ### Service (STI)
 Base model with `type` discriminator (`http`, `transport`, `dns`). Belongs to Container.

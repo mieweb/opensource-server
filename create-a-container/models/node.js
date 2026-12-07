@@ -59,10 +59,13 @@ module.exports = (sequelize, DataTypes) => {
      * - `dummy`: returns a {@link DummyApi} that simulates provisioning so the
      *   full create-container code path can run locally without a hypervisor.
      *
+     * @param {object} [opts]
+     * @param {number} [opts.timeout] - Per-request timeout in ms for a Proxmox
+     *   client, including authentication (default: none)
      * @returns {Promise<ProxmoxApi|DummyApi>} API client implementing the NodeApi surface
      * @throws {Error} If Proxmox configuration is missing or authentication fails (proxmox only)
      */
-    async api() {
+    async api({ timeout } = {}) {
       // Dummy nodes have no real hypervisor; return the simulated client.
       if (this.nodeType === 'dummy') {
         return new DummyApi(this);
@@ -84,14 +87,15 @@ module.exports = (sequelize, DataTypes) => {
       });
 
       const isApiToken = this.tokenId.includes('!');
+      const options = { httpsAgent, ...(timeout && { timeout }) };
 
       if (isApiToken) {
         // API token authentication - pass directly to constructor
-        return new ProxmoxApi(this.apiUrl, this.tokenId, this.secret, { httpsAgent });
+        return new ProxmoxApi(this.apiUrl, this.tokenId, this.secret, options);
       }
 
       // Username/password authentication - authenticate and return client
-      const client = new ProxmoxApi(this.apiUrl, null, null, { httpsAgent });
+      const client = new ProxmoxApi(this.apiUrl, null, null, options);
       try {
         await client.authenticate(this.tokenId, this.secret);
         return client;

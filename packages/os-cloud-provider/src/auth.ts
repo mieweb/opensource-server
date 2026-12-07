@@ -1,22 +1,14 @@
 /**
- * `whoami`, `login`, `logout`.
- *
- * `login` is a loopback handoff (issue #475 §3b/§4.3): listen on
- * 127.0.0.1:<random>, open the browser at the Manager's
- * `/api/v1/auth/cli/callback?port&state`, and wait for the Manager to redirect
- * back to `http://127.0.0.1:<port>/callback#code=…&state=…`. The CLI then
- * redeems that one-time code (POST /api/v1/auth/cli/token) for an API key in
- * its own request, so no key exists unless this process received it.
- * Browsers never send the fragment to a server, so `/callback` returns a small
- * page that POSTs it to `/token` on the same listener.
+ * Browser-approved device login: the CLI makes outbound HTTPS requests only.
+ * The browser sees a short confirmation code; the private device code remains
+ * in this process and is redeemed once approval is complete.
  */
 
-import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { hostname as osHostname } from 'node:os';
 import type { AuthStatus, DeployContext, DeployLogger } from '@mieweb/deploy-contract';
 import open from 'open';
-import { ManagerClient } from './client.ts';
+import { ManagerClient, type ManagerApi } from './client.ts';
 import {
   DEFAULT_INSTANCE_URL,
   instanceFromArgv,
@@ -55,8 +47,13 @@ export async function whoami(ctx: DeployContext, deps: ProviderDeps): Promise<Au
 export interface LoginHooks {
   /** Open a URL in the user's browser (default: the `open` package). */
   openBrowser?: (url: string) => void;
-  /** Give up waiting after this long (default 5 min). */
+  /** Give up waiting after this long, including network requests (default 5 min). */
   timeoutMs?: number;
+  /** Separate budget for replacing a previous key after login succeeds (default 5 sec). */
+  revokeTimeoutMs?: number;
+  /** Clock and abortable delay injection for tests; production uses real time. */
+  now?: () => number;
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
 }
 
 function defaultOpenBrowser(url: string): void {
@@ -78,120 +75,72 @@ async function loginInstanceUrl(ctx: DeployContext, deps: ProviderDeps): Promise
   return normalizeInstanceUrl(answer || DEFAULT_INSTANCE_URL);
 }
 
-const CALLBACK_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>mieweb login</title>
-<style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem}</style></head>
-<body><div role="status" aria-live="polite"><h1 id="t">Finishing sign-in…</h1><p id="m"></p></div><script>
-(async () => {
-  const t = document.getElementById('t'), m = document.getElementById('m');
-  const frag = location.hash.slice(1);
-  history.replaceState(null, '', location.pathname);
-  try {
-    const r = await fetch('/token', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: frag });
-    if (!r.ok) throw new Error(await r.text());
-    t.textContent = 'Signed in'; m.textContent = 'You can close this tab and return to the terminal.';
-  } catch (e) {
-    t.textContent = 'Sign-in failed'; m.textContent = String(e.message || e);
-  }
-})();
-</script></body></html>`;
+type ApiResult = { data?: unknown; error?: unknown; response: Response };
 
-/** What the browser hands the loopback: a one-time code to redeem for a key. */
-interface Handoff {
-  code: string;
-}
+class LoginNetworkError extends Error {}
 
-function safeEqual(a: string, b: string): boolean {
-  const x = Buffer.from(a);
-  const y = Buffer.from(b);
-  return x.length === y.length && timingSafeEqual(x, y);
-}
-
-function readBody(req: IncomingMessage, limit = 8192): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let body = '';
-    req.setEncoding('utf8');
-    req.on('data', (chunk: string) => {
-      body += chunk;
-      if (body.length > limit) {
-        reject(new Error('body too large'));
-        req.destroy();
-      }
-    });
-    req.on('end', () => resolve(body));
-    req.on('error', reject);
-  });
-}
-
-/** Start the loopback listener; resolves the handoff once a valid `/token` POST arrives. */
-export async function startLoopback(
-  state: string,
+/** Never put response bodies (which may contain credentials) into diagnostics. */
+async function deviceRequest(
+  instanceUrl: string,
+  deps: ProviderDeps,
   signal: AbortSignal,
-  timeoutMs: number,
-): Promise<{ port: number; result: Promise<Handoff>; close: () => void }> {
-  let settle!: { resolve: (h: Handoff) => void; reject: (e: unknown) => void };
-  const result = new Promise<Handoff>((resolve, reject) => {
-    settle = { resolve, reject };
-  });
+  request: (api: ManagerApi) => Promise<ApiResult>,
+): Promise<ApiResult> {
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+  const client = new ManagerClient({ instanceUrl, token: null, target: 'mieweb', signal: bounded, fetch: deps.fetch });
+  try {
+    const result = await request(client.api);
+    signal.throwIfAborted();
+    return result;
+  } catch (err) {
+    signal.throwIfAborted();
+    if (err instanceof SyntaxError) throw new Error('The Manager returned an invalid sign-in response.');
+    throw new LoginNetworkError('Cannot reach the Manager for sign-in.');
+  }
+}
 
-  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-    const send = (status: number, type: string, body: string): void => {
-      res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
-      res.end(body);
-    };
-    if (req.method === 'GET' && url.pathname === '/callback') {
-      send(200, 'text/html; charset=utf-8', CALLBACK_PAGE);
-      return;
+function object(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function payload(result: ApiResult): Record<string, unknown> | undefined {
+  return object(object(result.data)?.data);
+}
+
+function errorCode(result: ApiResult): string | undefined {
+  const code = object(object(result.error)?.error)?.code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+function retryAfter(response: Response, now: number): number | undefined {
+  const value = response.headers.get('retry-after');
+  if (!value) return undefined;
+  const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
+  return Number.isFinite(ms) && ms > 0 ? ms : undefined;
+}
+
+/** Both browser URLs must identify exactly this Manager's device approval page. */
+function verificationUrl(data: Record<string, unknown>, instanceUrl: string, userCode: string): string {
+  const expected = new URL(`${instanceUrl}/api/v1/auth/cli/device`);
+  const validate = (value: unknown, complete: boolean): URL => {
+    if (typeof value !== 'string') throw new Error('The Manager returned an invalid sign-in URL.');
+    let url: URL;
+    try { url = new URL(value); } catch { throw new Error('The Manager returned an invalid sign-in URL.'); }
+    if (url.origin !== expected.origin || url.pathname !== expected.pathname || url.username || url.password || url.hash ||
+        (complete ? url.searchParams.size !== 1 || url.searchParams.get('user_code') !== userCode : url.search !== '')) {
+      throw new Error('The Manager returned an unsafe sign-in URL.');
     }
-    if (req.method === 'POST' && url.pathname === '/token') {
-      // Only our own callback page (same origin) may post the handoff.
-      const origin = req.headers.origin;
-      const self = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-      if (origin !== undefined && origin !== self) {
-        send(403, 'text/plain', 'Forbidden origin');
-        return;
-      }
-      readBody(req).then(
-        (body) => {
-          const p = new URLSearchParams(body);
-          const code = p.get('code') ?? '';
-          if (!safeEqual(p.get('state') ?? '', state)) {
-            send(400, 'text/plain', 'State mismatch — this sign-in was not started by this terminal. Re-run `mieweb login`.');
-            return;
-          }
-          if (!code) {
-            send(400, 'text/plain', 'The Manager did not return a sign-in code.');
-            return;
-          }
-          send(200, 'text/plain', 'ok');
-          settle.resolve({ code });
-        },
-        () => send(400, 'text/plain', 'Bad request'),
-      );
-      return;
-    }
-    send(404, 'text/plain', 'Not found');
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve());
-  });
-  const port = (server.address() as { port: number }).port;
-
-  const timeout = AbortSignal.timeout(timeoutMs);
-  const stop = AbortSignal.any([signal, timeout]);
-  const onAbort = (): void =>
-    settle.reject(timeout.aborted && !signal.aborted ? new Error('Timed out waiting for the browser sign-in') : signal.reason);
-  stop.addEventListener('abort', onAbort, { once: true });
-  // An abort during listen() already fired; AbortSignal doesn't replay it.
-  if (stop.aborted) onAbort();
-  const close = (): void => {
-    stop.removeEventListener('abort', onAbort);
-    server.closeAllConnections();
-    server.close();
+    return url;
   };
-  return { port, result, close };
+  validate(data.verification_uri, false);
+  return validate(data.verification_uri_complete, true).href;
+}
+
+async function cancelDevice(instanceUrl: string, deps: ProviderDeps, deviceCode: string): Promise<void> {
+  // The original signal may already be aborted. Cleanup gets its own short
+  // budget and must never replace the reason login failed.
+  await deviceRequest(instanceUrl, deps, AbortSignal.timeout(1_000),
+    (api) => api.POST('/auth/cli/device/cancel', { body: { device_code: deviceCode } })).catch(() => {});
 }
 
 function clientLabel(): string {
@@ -206,39 +155,118 @@ export async function login(ctx: DeployContext, deps: ProviderDeps, hooks: Login
     logger.warn('MIEWEB_OS_TOKEN is set in the environment and takes precedence over the login cache.');
   }
 
-  // Fail fast (before opening a browser) if the instance isn't a Manager.
-  await clientFor(ctx, deps, instanceUrl, null).call((api) => api.GET('/health'), { auth: false });
-
-  const state = randomBytes(24).toString('base64url');
-  const loop = await startLoopback(state, ctx.signal, hooks.timeoutMs ?? 5 * 60 * 1000);
+  const now = hooks.now ?? Date.now;
+  const sleep = hooks.sleep ?? ((ms, signal) => delay(ms, undefined, { signal }));
+  const timeoutMs = hooks.timeoutMs ?? 5 * 60 * 1000;
+  const revokeTimeoutMs = hooks.revokeTimeoutMs ?? 5_000;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) throw new Error('Invalid sign-in timeout.');
+  if (!Number.isFinite(revokeTimeoutMs) || revokeTimeoutMs <= 0 || revokeTimeoutMs > 2_147_483_647) throw new Error('Invalid key cleanup timeout.');
+  const timedOut = new Error('Timed out waiting for browser sign-in; run `mieweb login` again.');
+  const deadlineController = new AbortController();
+  const signal = AbortSignal.any([ctx.signal, deadlineController.signal]);
+  let deadline = now() + timeoutMs;
+  let timer = setTimeout(() => deadlineController.abort(timedOut), timeoutMs);
+  const check = (): void => {
+    if (now() >= deadline) deadlineController.abort(timedOut);
+    signal.throwIfAborted();
+  };
+  let deviceCode: string | undefined;
+  let saved = false;
   try {
-    const params = new URLSearchParams({ port: String(loop.port), state, client: clientLabel() });
-    const authUrl = `${instanceUrl}/api/v1/auth/cli/callback?${params.toString()}`;
-    logger.info(`Opening your browser to sign in to ${instanceUrl}`);
-    logger.info(`If it doesn't open, visit: ${authUrl}`);
+    check();
+    // Fail before opening a browser when the selected address isn't a Manager.
+    const health = await deviceRequest(instanceUrl, deps, signal, (api) => api.GET('/health'));
+    if (!health.response.ok || payload(health)?.status !== 'ok') throw new Error('This address does not appear to be a Manager.');
+    check();
+    const started = await deviceRequest(instanceUrl, deps, signal,
+      (api) => api.POST('/auth/cli/device', { body: { client: clientLabel() } }));
+    if ([404, 405, 501].includes(started.response.status) ||
+        (started.response.status === 403 && errorCode(started) === 'csrf_invalid')) {
+      throw new Error('This Manager does not support device sign-in. Upgrade the Manager, or set MIEWEB_OS_TOKEN to a Manager API key.');
+    }
+    if (started.response.status === 429) {
+      const wait = retryAfter(started.response, now());
+      throw new Error(`Too many sign-in attempts. ${wait ? `Try again in ${Math.ceil(wait / 1000)} seconds.` : 'Try again later.'}`);
+    }
+    if (!started.response.ok) throw new Error('The Manager could not start device sign-in.');
+    const data = payload(started);
+    // Save a valid private code early so malformed public fields still get
+    // best-effort cancellation. It is never printed or passed to the browser.
+    if (typeof data?.device_code === 'string' && /^[A-Za-z0-9_-]{43}$/.test(data.device_code)) deviceCode = data.device_code;
+    const userCode = data?.user_code;
+    const expires = data?.expires_in;
+    const interval = data?.interval ?? 5;
+    if (!data || !deviceCode || typeof userCode !== 'string' || !/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(userCode) ||
+        typeof expires !== 'number' || !Number.isSafeInteger(expires) || expires <= 0 || expires > 3600 ||
+        typeof interval !== 'number' || !Number.isSafeInteger(interval) || interval <= 0 || interval > 3600) {
+      throw new Error('The Manager returned an invalid device sign-in response.');
+    }
+    const authUrl = verificationUrl(data, instanceUrl, userCode);
+    deadline = Math.min(deadline, now() + expires * 1000);
+    clearTimeout(timer);
+    timer = setTimeout(() => deadlineController.abort(timedOut), Math.max(0, deadline - now()));
+    check();
+    logger.info(`Sign in at ${instanceUrl} on this computer or another device: ${authUrl}`);
+    logger.info(`Confirmation code: ${userCode}`);
+    logger.info('Check the Manager address and compare this code with the browser before authorizing. Reject a different code or a sign-in you did not start.');
     (hooks.openBrowser ?? defaultOpenBrowser)(authUrl);
 
-    const handoff = await loop.result;
-    // Redeem the one-time code for a key in our own request: the Manager only
-    // creates the key now, so a login that gave up earlier leaves none behind.
-    const client = clientFor(ctx, deps, instanceUrl, null);
-    const redeemed = await client.call(
-      (api) => api.POST('/auth/cli/token', { body: { code: handoff.code, state } }),
-      { auth: false },
-    );
-    if (!redeemed?.key || !redeemed.id) throw new Error('The Manager did not return an API key for the sign-in code');
-    const cred: StoredCredential = {
-      token: redeemed.key,
-      apiKeyId: redeemed.id,
-      user: redeemed.user,
-      savedAt: new Date().toISOString(),
-    };
-    // Revoke the key this login replaces, so repeated logins don't pile up keys.
-    const previous = await writeCredential(deps.env, instanceUrl, cred);
-    if (previous && previous.apiKeyId !== cred.apiKeyId) await revoke(instanceUrl, previous, ctx, deps, logger);
-    logger.info(`Logged in to ${instanceUrl} as ${cred.user}`);
+    let intervalMs = Math.max(5, interval) * 1000;
+    let waitMs = intervalMs;
+    let credential: StoredCredential;
+    for (;;) {
+      check();
+      await sleep(Math.min(waitMs, Math.max(0, deadline - now())), signal);
+      check();
+      let result: ApiResult;
+      try {
+        result = await deviceRequest(instanceUrl, deps, signal,
+          (api) => api.POST('/auth/cli/device/token', { body: { device_code: deviceCode! } }));
+      } catch (err) {
+        if (!(err instanceof LoginNetworkError)) throw err;
+        // A timed-out connection must reduce polling frequency. The next
+        // request still uses the same private code and overall expiry.
+        waitMs = Math.max(intervalMs, Math.min(waitMs * 2, 60_000));
+        continue;
+      }
+      check();
+      if (result.response.ok) {
+        const token = payload(result);
+        if (!token || typeof token.key !== 'string' || !token.key || typeof token.id !== 'string' || !token.id ||
+            typeof token.user !== 'string' || !token.user) throw new Error('The Manager returned an invalid sign-in credential.');
+        credential = { token: token.key, apiKeyId: token.id, user: token.user, savedAt: new Date().toISOString() };
+        break;
+      }
+      const code = errorCode(result);
+      if (code === 'authorization_pending') { waitMs = intervalMs; continue; }
+      if (code === 'slow_down') { intervalMs += 5000; waitMs = intervalMs; continue; }
+      if (result.response.status === 429) {
+        intervalMs = Math.max(intervalMs + 5000, retryAfter(result.response, now()) ?? 0);
+        waitMs = intervalMs;
+        continue;
+      }
+      if (code === 'access_denied') throw new Error('Browser sign-in was denied; run `mieweb login` to try again.');
+      if (code === 'expired_token') throw new Error('The sign-in request expired; run `mieweb login` again.');
+      if (code === 'invalid_grant') throw new Error('The sign-in request is invalid or already used; run `mieweb login` again.');
+      throw new Error('The Manager could not complete device sign-in.');
+    }
+    // Keep the existing per-Manager cache and replacement-key revocation.
+    const previous = await writeCredential(deps.env, instanceUrl, credential);
+    saved = true;
+    clearTimeout(timer);
+    if (previous && previous.apiKeyId !== credential.apiKeyId) {
+      // Sign-in is complete. Old-key cleanup has a separate budget and cannot
+      // turn a saved, usable login into a reported authentication failure.
+      const cleanupSignal = AbortSignal.any([ctx.signal, AbortSignal.timeout(revokeTimeoutMs)]);
+      await revoke(instanceUrl, previous, { ...ctx, signal: cleanupSignal }, deps, logger, { abortIsWarning: true });
+    }
+    logger.info(`Logged in to ${instanceUrl} as ${credential.user}`);
+  } catch (err) {
+    if (signal.aborted) throw signal.reason;
+    throw err;
   } finally {
-    loop.close();
+    clearTimeout(timer);
+    if (deviceCode && !saved) await cancelDevice(instanceUrl, deps, deviceCode);
   }
 }
 
@@ -249,15 +277,16 @@ async function revoke(
   ctx: DeployContext,
   deps: ProviderDeps,
   logger: DeployLogger,
+  options: { abortIsWarning?: boolean } = {},
 ): Promise<void> {
   try {
     await clientFor(ctx, deps, instanceUrl, key.token).call((api) =>
       api.DELETE('/apikeys/{id}', { params: { path: { id: key.apiKeyId } } }),
     );
   } catch (err) {
-    ctx.signal.throwIfAborted();
+    if (!options.abortIsWarning) ctx.signal.throwIfAborted();
     // Already deleted, or no longer valid: nothing left to revoke.
-    if ((err as Error).name === 'AuthError' || (err as { status?: number }).status === 404) return;
+    if (!ctx.signal.aborted && ((err as Error).name === 'AuthError' || (err as { status?: number }).status === 404)) return;
     logger.warn(`Could not revoke API key ${key.apiKeyId} on ${instanceUrl}; delete it under API Keys in the web UI`);
   }
 }

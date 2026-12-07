@@ -39,6 +39,7 @@
     "sequelize": "^6.37.8",
     "swagger-ui-express": "^5.0.1",
     "umzug": "^2.3.0",
+    "ws": "^8.23.1",
     "yamljs": "^0.3.0",
     "zod": "^4.6.6"
   },

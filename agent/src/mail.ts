@@ -363,7 +363,8 @@ export function ensureMailProvisioned(agent: AgentConfig): void {
 
   // Agent-managed DKIM material under $STATE_DIRECTORY/mail. Keep the
   // directories root-owned so opendkim can read through its postfix group
-  // without being able to plant symlinks for the agent's atomic writes.
+  // without being able to plant symlinks for the agent's atomic writes;
+  // private keys are separately owned by opendkim.
   const stateDir = mailStateDir(agent);
   const dkimDir = path.join(stateDir, 'dkim');
   fs.mkdirSync(dkimDir, { recursive: true });

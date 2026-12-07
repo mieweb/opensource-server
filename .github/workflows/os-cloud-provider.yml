@@ -9,12 +9,22 @@ on:
     branches: [main]
     paths:
       - 'packages/os-cloud-provider/**'
-      - 'create-a-container/openapi.v1.yaml'
+      # Any Manager server change can affect the API the provider calls or the
+      # Manager tests run below. Changes to the React client alone can't.
+      - 'create-a-container/**'
+      - '!create-a-container/client/**'
+      - 'agent/templates/nginx.conf.ejs'
+      - 'agent/test/nginx-template.test.js'
       - '.github/workflows/os-cloud-provider.yml'
   pull_request:
     paths:
       - 'packages/os-cloud-provider/**'
-      - 'create-a-container/openapi.v1.yaml'
+      # Any Manager server change can affect the API the provider calls or the
+      # Manager tests run below. Changes to the React client alone can't.
+      - 'create-a-container/**'
+      - '!create-a-container/client/**'
+      - 'agent/templates/nginx.conf.ejs'
+      - 'agent/test/nginx-template.test.js'
       - '.github/workflows/os-cloud-provider.yml'
 
 permissions:
@@ -45,3 +55,9 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+
+      - run: npm ci --prefix ../../create-a-container
+      - run: npm test --prefix ../../create-a-container -- --runInBand --testPathPatterns='(cli-(device-)?auth|containers\.exec|guest-exec)\.test\.js$'
+      - run: pnpm test:auth-integration
+      - run: npm ci --prefix ../../agent
+      - run: node --test ../../agent/test/nginx-template.test.js

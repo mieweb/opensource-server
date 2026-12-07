@@ -109,7 +109,7 @@ services:
     volumes:
       - ./:/opt/opensource-server
     working_dir: /opt/opensource-server/mie-opensource-landing
-    command: uv run --active zensical serve
+    command: uv run --active --frozen python scripts/publish_skill.py --dev
     environment:
       VIRTUAL_ENV: /opt/zensical
       PROXMOX_URL: https://localhost:8006

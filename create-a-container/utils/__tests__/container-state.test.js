@@ -36,6 +36,7 @@ function matchingCurrent(extra = {}) {
       searchdomain: 'example.internal',
       onboot: 1,
       tags: 'alice',
+      cmode: 'shell',
       env: 'B=2\0A=1',
       entrypoint: '/sbin/init',
       rootfs: 'local-lvm:vm-100-disk-0,size=50G',
@@ -145,6 +146,12 @@ describe('container-state', () => {
     expect(ops(desiredWith(), cur)).toEqual([{ key: 'rootfs', op: 'resize', from: 49.75, to: 50 }]);
   });
 
+  test('an existing guest is switched to the shell console mode', () => {
+    expect(ops(desiredWith(), matchingCurrent({ cmode: undefined }))).toEqual([
+      { key: 'cmode', op: 'set', from: undefined, to: 'shell' },
+    ]);
+  });
+
   test('keys unsupported by the client are skipped', () => {
     const client = { supportsConfigKey: (k) => ['cores', 'memory', 'env', 'entrypoint'].includes(k) };
     const r = diffState(desiredWith(), { config: { cores: 4, memory: 4096, env: 'A=1\0B=2', entrypoint: '/sbin/init' }, rootfsGb: null }, client);
@@ -170,7 +177,7 @@ describe('container-state', () => {
 
   test('toLxcConfig exposes only create-time keys', () => {
     expect(Object.keys(toLxcConfig(desiredWith())).sort()).toEqual(
-      ['cores', 'features', 'memory', 'net0', 'onboot', 'searchdomain', 'swap', 'tags'],
+      ['cmode', 'cores', 'features', 'memory', 'net0', 'onboot', 'searchdomain', 'swap', 'tags'],
     );
   });
 });

@@ -34,6 +34,40 @@ const httpService = {
   externalDomain: { name: 'example.com', authServer: null },
 };
 
+function proxyHeaders(conf, upstream) {
+  const start = conf.indexOf(`proxy_pass ${upstream};`);
+  assert.notStrictEqual(start, -1, `expected proxy to ${upstream}`);
+  return conf.slice(start, conf.indexOf('\n    }', start));
+}
+
+test('bootstrap Manager proxy preserves the original Host authority and non-default port', async () => {
+  const conf = await render({});
+  const location = proxyHeaders(conf, 'http://localhost:3000');
+  // $host strips the request port. $http_host forwards the complete authority
+  // both for manager.example.com and for manager.example.com:8443.
+  assert.match(location, /proxy_set_header Host \$http_host;/);
+  assert.match(location, /proxy_set_header X-Forwarded-Host \$http_host;/);
+  assert.match(location, /proxy_set_header X-Forwarded-Proto \$scheme;/);
+  assert.doesNotMatch(location, /proxy_set_header (?:Host|X-Forwarded-Host) \$host;/);
+});
+
+test('configured Manager service proxy preserves authority while OAuth subrequests keep their own headers', async () => {
+  const conf = await render({
+    httpServices: [{
+      ...httpService,
+      externalHostname: 'manager',
+      authRequired: true,
+      externalDomain: { name: 'example.com', authServer: 'https://auth.example.com' },
+    }],
+  });
+  const location = proxyHeaders(conf, 'http://10.254.1.5:3000');
+  assert.match(location, /proxy_set_header Host \$http_host;/);
+  assert.match(location, /proxy_set_header X-Forwarded-Host \$http_host;/);
+  assert.doesNotMatch(location, /proxy_set_header (?:Host|X-Forwarded-Host) \$host;/);
+  assert.match(conf, /location \/oauth2\/ \{\s*proxy_pass https:\/\/auth\.example\.com;\s*proxy_set_header Host \$host;/);
+  assert.match(conf, /location = \/oauth2\/auth \{[\s\S]*?proxy_set_header Host\s+\$host;/);
+});
+
 test('http context loads the accounting module, dict, and vars', async () => {
   const conf = await render({});
   assert.match(conf, /js_import accounting from \/opt\/opensource-server\/agent\/njs\/accounting\.js;/);
@@ -74,6 +108,20 @@ test('default, wildcard, and landing servers get no accounting hooks', async () 
   const conf = await render({ externalDomains: [{ name: 'example.com' }] });
   assert.doesNotMatch(conf, /osaas_service_id/);
   assert.doesNotMatch(conf, /mirror \//);
+});
+
+test('docs landing server types Markdown and returns real 404s', async () => {
+  const conf = await render({ externalDomains: [{ name: 'example.com' }] });
+  // The Markdown type sits in the http context next to mime.types, so it adds
+  // to that map; a nested types block would replace it.
+  assert.match(conf, /include\s+\/etc\/nginx\/mime\.types;\s+types \{\s+text\/markdown md;\s+\}/);
+  assert.strictEqual((conf.match(/text\/markdown md;/g) || []).length, 1);
+  const docs = conf.slice(conf.indexOf('server_name example.com;'), conf.indexOf('\nstream {'));
+  assert.match(docs, /charset utf-8;\s+charset_types text\/markdown;/);
+  assert.match(docs, /error_page 404 \/404\.html;/);
+  assert.match(docs, /try_files \$uri \$uri\/ \$uri\.html =404;/);
+  // A /404.html try_files fallback serves the 404 page with status 200.
+  assert.doesNotMatch(docs, /try_files[^;]*\/404\.html/);
 });
 
 const streamService = {
