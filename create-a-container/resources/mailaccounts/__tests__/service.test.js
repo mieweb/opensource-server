@@ -98,6 +98,20 @@ describe('createAccount', () => {
       lastRotatedAt: null,
     });
     expect(account.id).toBe(deleted.id);
+    expect(repo.restore.mock.calls[0][2]).toEqual({ expectedOwnerUidNumber: user.uidNumber });
+  });
+
+  test('a restore that lost the race (row changed under the lock) is 409, not a takeover', async () => {
+    repo.findByAddress.mockResolvedValue(accountRow({ deletedAt: new Date() }));
+    repo.restore.mockResolvedValue(null);
+    await expect(svc.createAccount(session, { externalDomainId: 1, localPart: 'app' }))
+      .rejects.toMatchObject({ status: 409, code: 'address_taken' });
+  });
+
+  test('admins restore without an owner guard', async () => {
+    repo.findByAddress.mockResolvedValue(accountRow({ deletedAt: new Date() }));
+    await svc.createAccount(adminSession, { externalDomainId: 1, localPart: 'app' });
+    expect(repo.restore.mock.calls[0][2]).toEqual({ expectedOwnerUidNumber: undefined });
   });
 
   test('only admins can set a quota at create', async () => {

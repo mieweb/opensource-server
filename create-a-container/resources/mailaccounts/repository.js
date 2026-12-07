@@ -44,14 +44,20 @@ async function replaceForwards(account, forwards, transaction) {
 
 /** Bring a soft-deleted account back under a fresh owner/credentials while
  *  keeping its id — and therefore its MailSuppressions. Forwards are cleared:
- *  they belonged to the previous owner. */
-async function restore(account, fields) {
+ *  they belonged to the previous owner. Returns null when the row changed
+ *  since the caller checked it (no longer deleted, e.g. restored and handed to
+ *  another user, or now owned by someone other than expectedOwnerUidNumber). */
+async function restore(account, fields, { expectedOwnerUidNumber } = {}) {
   return MailAccount.sequelize.transaction(async (transaction) => {
     const lockedAccount = await MailAccount.findByPk(account.id, {
       paranoid: false,
       transaction,
       lock: transaction.LOCK.UPDATE,
     });
+    if (!lockedAccount || !lockedAccount.deletedAt || (expectedOwnerUidNumber !== undefined
+      && lockedAccount.uidNumber !== expectedOwnerUidNumber)) {
+      return null;
+    }
     await lockedAccount.restore({ transaction });
     await lockedAccount.update(fields, { transaction });
     await replaceForwards(lockedAccount, [], transaction);

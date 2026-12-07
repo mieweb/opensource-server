@@ -85,8 +85,9 @@ async function createAccount(session, { externalDomainId, localPart, description
   // Recreating it restores the same row (same id) — delete + recreate cannot
   // bypass the admin-only suppression-removal rule.
   const existing = await repo.findByAddress(externalDomainId, localPart, { includeDeleted: true });
+  const addressTaken = () => new ApiError(409, 'address_taken', 'That address already exists');
   if (existing && (!existing.deletedAt || (!session.isAdmin && existing.uidNumber !== user.uidNumber))) {
-    throw new ApiError(409, 'address_taken', 'That address already exists');
+    throw addressTaken();
   }
 
   const defaultQuotaMb = parseInt(await repo.getSetting('mail_default_quota_mb'), 10) || DEFAULT_QUOTA_MB;
@@ -102,8 +103,13 @@ async function createAccount(session, { externalDomainId, localPart, description
   const account = existing
     ? await repo.restore(existing, {
       ...fields, enabled: true, unsubscribeHeaders: true, forwardKeepCopy: true, lastRotatedAt: null,
+    }, {
+      // Re-checked under the row lock: a stale request must not take over an
+      // address that was restored/transferred after the check above.
+      expectedOwnerUidNumber: session.isAdmin ? undefined : user.uidNumber,
     })
     : await repo.create(fields);
+  if (!account) throw addressTaken();
   return { account, password, connection: await connectionInfo(account) };
 }
 
