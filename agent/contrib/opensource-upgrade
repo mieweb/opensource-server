@@ -1,0 +1,16 @@
+#!/bin/sh
+# Upgrade the opensource-server packages installed on this host.
+# Usage: opensource-upgrade [VERSION]
+#
+# With VERSION (e.g. 2026.12.2), every installed package is upgraded to exactly
+# that version; without it, to the newest in the apt index. Packages that are
+# not installed are skipped (--only-upgrade). Exits on the first failed command.
+set -eu
+
+v=${1:+=$1}
+export DEBIAN_FRONTEND=noninteractive
+
+apt-get update
+apt-get install -y --only-upgrade -o Dpkg::Options::=--force-confold \
+    "opensource-server$v" "opensource-agent$v" "opensource-docs$v" \
+    "opensource-mcp$v" "opensource-mail-helper$v"
