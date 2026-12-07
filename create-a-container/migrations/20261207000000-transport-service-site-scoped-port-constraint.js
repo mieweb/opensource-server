@@ -20,7 +20,6 @@
 module.exports = {
   async up(queryInterface, Sequelize) {
     const q = (id) => queryInterface.quoteIdentifier(id);
-    const dialect = queryInterface.sequelize.getDialect();
 
     await queryInterface.sequelize.transaction(async (transaction) => {
       // Every row should have a site: TransportServices cascade-delete with
@@ -77,29 +76,26 @@ module.exports = {
         transaction,
       });
 
-      // 4. Make siteId NOT NULL. Skipped on SQLite (dev only): it can't add NOT
-      //    NULL without rebuilding the table, and Sequelize's rebuild drops the
-      //    ON DELETE CASCADE from serviceId. The model's allowNull: false still
-      //    applies there.
-      if (dialect !== 'sqlite') {
-        await queryInterface.changeColumn(
-          'TransportServices',
-          'siteId',
-          { type: Sequelize.INTEGER, allowNull: false },
-          { transaction },
-        );
+      // 4. Make siteId NOT NULL. On SQLite this rebuilds the table, which
+      //    relies on patches/sequelize+6.37.8.patch to keep serviceId's
+      //    ON DELETE CASCADE.
+      await queryInterface.changeColumn(
+        'TransportServices',
+        'siteId',
+        { type: Sequelize.INTEGER, allowNull: false },
+        { transaction },
+      );
 
-        // Remove duplicate FK constraints (Sequelize changeColumn bug, see
-        // 20260218000001-container-site-scoped-constraints.js).
-        const fks = await queryInterface.getForeignKeyReferencesForTable('TransportServices', { transaction });
-        const seen = new Set();
-        for (const fk of fks) {
-          const key = `${fk.columnName}->${fk.referencedTableName}.${fk.referencedColumnName}`;
-          if (seen.has(key) && fk.constraintName) {
-            await queryInterface.removeConstraint('TransportServices', fk.constraintName, { transaction });
-          }
-          seen.add(key);
+      // Remove duplicate FK constraints (Sequelize changeColumn bug on
+      // Postgres, see 20260218000001-container-site-scoped-constraints.js).
+      const fks = await queryInterface.getForeignKeyReferencesForTable('TransportServices', { transaction });
+      const seen = new Set();
+      for (const fk of fks) {
+        const key = `${fk.columnName}->${fk.referencedTableName}.${fk.referencedColumnName}`;
+        if (seen.has(key) && fk.constraintName) {
+          await queryInterface.removeConstraint('TransportServices', fk.constraintName, { transaction });
         }
+        seen.add(key);
       }
 
       // 5. Add the site-scoped unique index.
@@ -113,7 +109,6 @@ module.exports = {
 
   async down(queryInterface) {
     const q = (id) => queryInterface.quoteIdentifier(id);
-    const dialect = queryInterface.sequelize.getDialect();
 
     await queryInterface.sequelize.transaction(async (transaction) => {
       // The global index can't be restored once two sites share a port. Check
@@ -138,16 +133,7 @@ module.exports = {
       await queryInterface.removeIndex('TransportServices', 'transport_services_unique_site_protocol_port', {
         transaction,
       });
-      if (dialect === 'sqlite') {
-        // Native DROP COLUMN (SQLite >= 3.35) instead of Sequelize's table
-        // rebuild, which would drop the ON DELETE CASCADE from serviceId.
-        await queryInterface.sequelize.query(
-          `ALTER TABLE ${q('TransportServices')} DROP COLUMN ${q('siteId')}`,
-          { transaction },
-        );
-      } else {
-        await queryInterface.removeColumn('TransportServices', 'siteId', { transaction });
-      }
+      await queryInterface.removeColumn('TransportServices', 'siteId', { transaction });
       await queryInterface.addIndex('TransportServices', ['protocol', 'externalPort'], {
         unique: true,
         name: 'transport_services_unique_protocol_port',
