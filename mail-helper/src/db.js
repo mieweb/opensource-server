@@ -8,6 +8,7 @@
 
 class Db {
   constructor(cfg) {
+    this.dialect = cfg.dialect;
     if (cfg.dialect === 'mysql') {
       const mysql = require('mysql2/promise');
       const pool = mysql.createPool({
@@ -51,9 +52,12 @@ class Db {
 
   /** Resolve a recipient through local forwarding aliases to delivery targets. */
   async resolveRecipients(recipient) {
+    // MySQL infers the recursive column width from the anchor value, so widen
+    // it to the longest valid address; PostgreSQL infers text.
+    const anchor = this.dialect === 'mysql' ? 'CAST($1 AS CHAR(254))' : '$1';
     const { rows } = await this.pool.query(
       `WITH RECURSIVE delivery_recipients(address) AS (
-        SELECT $1
+        SELECT ${anchor}
         UNION
         SELECT f.destination
         FROM mail_forwards_v f

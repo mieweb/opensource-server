@@ -27,8 +27,10 @@ async function rcptDecision(db, sender, recipient) {
   if (!sender) return { action: 'reject', message: '5.7.1 Envelope sender required' };
   if (!recipient) return { action: 'continue' };
   try {
+    // Include the submitted address so enabling forwarding cannot bypass an
+    // existing opt-out on it.
     const deliveryRecipients = await db.resolveRecipients(recipient);
-    if (await db.isSuppressed(sender, deliveryRecipients)) {
+    if (await db.isSuppressed(sender, [recipient, ...deliveryRecipients])) {
       return { action: 'reject', message: `5.7.1 Recipient has unsubscribed from ${sender}` };
     }
     return { action: 'continue' };

@@ -19,6 +19,7 @@ const forwards = {
   'alias@example.com': ['forward@example.com'],
   'forward@example.com': ['optedout@example.net'],
   'branch@example.com': ['safe@example.net', 'optedout@example.net'],
+  'optedout-alias@example.com': ['safe@example.net'],
 };
 
 const db = {
@@ -42,7 +43,8 @@ const db = {
     return [...deliveryRecipients];
   },
   async isSuppressed(sender, recipient) {
-    return sender === 'app@example.com' && recipient.includes('optedout@example.net');
+    return sender === 'app@example.com'
+      && recipient.some((r) => r === 'optedout@example.net' || r === 'optedout-alias@example.com');
   },
 };
 
@@ -69,6 +71,11 @@ test('rcptDecision checks suppression on a chained forward destination', async (
 
 test('rcptDecision checks every destination of a forwarding branch', async () => {
   const hit = await rcptDecision(db, 'app@example.com', 'branch@example.com');
+  assert.equal(hit.action, 'reject');
+});
+
+test('rcptDecision keeps suppressions on an address that became a forward-only alias', async () => {
+  const hit = await rcptDecision(db, 'app@example.com', 'optedout-alias@example.com');
   assert.equal(hit.action, 'reject');
 });
 
