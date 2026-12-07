@@ -27,7 +27,6 @@ import {
   getServiceSubState,
   reloadOrRestartService,
   restartService,
-  findMissingBinaries,
 } from './system';
 import { applyService, renderTemplate, type ManagedService } from './apply';
 import { log } from './log';
@@ -35,7 +34,8 @@ import type { AgentConfig } from './config';
 import type { MailConfig, SiteConfig } from './types';
 
 // postsrsd rewrites forwarded envelope senders so they pass SPF (Debian 13
-// ships PostSRSd 1.x, tcp tables). It starts before postfix, which queries it.
+// ships PostSRSd 1.x, tcp tables). It is a required mail binary (see
+// GROUP_BINARIES) and starts before postfix, which queries it.
 const MAIL_UNITS = ['opendkim', 'dovecot', 'postfix', 'opensource-mail-helper'];
 const POSTSRSD_UNIT = 'postsrsd';
 const SRS_FORWARD_PORT = 10001;
@@ -63,12 +63,9 @@ export function missingMailHelper(): boolean {
   return !fs.existsSync(path.join(HELPER_DIR, 'src', 'index.js'));
 }
 
-function postsrsdInstalled(): boolean {
-  return findMissingBinaries([POSTSRSD_UNIT]).length === 0;
-}
-
+/** SRS needs the mail hostname as its domain; without one postsrsd stays off. */
 export function postsrsdRequired(config: SiteConfig): boolean {
-  return Boolean(config.mail?.hostname && postsrsdInstalled());
+  return Boolean(config.mail?.hostname);
 }
 
 function mailUnits(includePostsrsd: boolean): string[] {
@@ -78,6 +75,8 @@ function mailUnits(includePostsrsd: boolean): string[] {
     ...MAIL_UNITS.slice(2),
   ];
 }
+
+const ALL_MAIL_UNITS = mailUnits(true);
 
 // --- render context ---------------------------------------------------------
 
@@ -287,7 +286,7 @@ export const mailServices: ManagedService[] = [
       const mail = mailOf(config);
       if (!mail) return null;
       const context = buildMailContext(mail, agent);
-      if (!context.srs || !postsrsdInstalled()) return null;
+      if (!context.srs) return null;
       return [{ dest: '/etc/default/postsrsd', content: await renderTemplate('mail/postsrsd.default.ejs', context) }];
     },
     // The launcher reads /etc/default/postsrsd only at start.
@@ -302,7 +301,7 @@ export const mailServices: ManagedService[] = [
     async render(config, agent, options) {
       const mail = mailOf(config);
       if (!mail) return null;
-      const context = buildMailContext(mail, agent, process.env, !options?.disableSrs && postsrsdInstalled());
+      const context = buildMailContext(mail, agent, process.env, !options?.disableSrs);
       const files = [
         { dest: '/etc/postfix/main.cf', content: await renderTemplate('mail/postfix-main.cf.ejs', context) },
         { dest: '/etc/postfix/master.cf', content: await renderTemplate('mail/postfix-master.cf.ejs', context) },
@@ -397,7 +396,7 @@ export async function syncMailUnits(
 ): Promise<{ mailManaged: boolean; postsrsdAvailable: boolean; success: boolean }> {
   if (config.mail) {
     const usePostsrsd = postsrsdRequired(config);
-    if (!usePostsrsd && postsrsdInstalled()) await stopAndDisableServices([POSTSRSD_UNIT]);
+    if (!usePostsrsd) await stopAndDisableServices([POSTSRSD_UNIT]);
     let postsrsdFailed = false;
     let postfixCanStart = true;
     for (const unit of mailUnits(usePostsrsd)) {
@@ -432,7 +431,7 @@ export async function syncMailUnits(
   if (config.mailStatus) {
     log.info(`mail: not the mail host (${config.mailStatus}); stopping the units this agent started`);
   }
-  await stopAndDisableServices([...MAIL_UNITS, ...(postsrsdInstalled() ? [POSTSRSD_UNIT] : [])]);
+  await stopAndDisableServices(ALL_MAIL_UNITS);
   return { mailManaged: false, postsrsdAvailable: true, success: true };
 }
 
@@ -440,11 +439,10 @@ export async function syncMailUnits(
  * when this agent started it, and only when something is actually running,
  * so nothing is churned on agents that never ran mail. */
 export async function stopMailUnitsIfRunning(): Promise<void> {
-  const units = [...MAIL_UNITS, ...(postsrsdInstalled() ? [POSTSRSD_UNIT] : [])];
-  const states = await Promise.all(units.map((unit) => getServiceState(unit)));
+  const states = await Promise.all(ALL_MAIL_UNITS.map((unit) => getServiceState(unit)));
   if (states.some((state) => state === 'active' || state === 'activating')) {
     log.info('mail: service group disabled but units are running; stopping them');
-    await stopAndDisableServices(units);
+    await stopAndDisableServices(ALL_MAIL_UNITS);
   }
 }
 
