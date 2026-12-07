@@ -234,3 +234,33 @@ test('postsrsd config and Postfix SRS maps render whenever a mail hostname is se
   assert.match(main, /sender_canonical_maps/);
   assert.deepStrictEqual((await postsrsd.render({ mail: context.mail }, agent)).map((f) => f.dest), ['/etc/default/postsrsd']);
 });
+
+test('mail names that are not DNS names never reach rendered configs', async () => {
+  const { mailServices, isDnsName, postsrsdRequired } = require('../dist/mail.js');
+  const agent = { stateDir: '/var/lib/opensource-agent' };
+  const injected = 'mail.example.com$(touch /tmp/pwned)';
+  const mail = {
+    ...context.mail,
+    hostname: injected,
+    receiveDomains: ['example.com', 'evil.example\nmydestination = everything'],
+    dkim: [...context.mail.dkim, { domain: '../../etc/shadow', selector: 's', privateKey: 'PEM3' }],
+  };
+
+  assert.strictEqual(isDnsName('mail.example.com'), true);
+  for (const bad of [injected, 'a..b', '-a.example', 'a b.example', '../x', '', null]) {
+    assert.strictEqual(isDnsName(bad), false, JSON.stringify(bad));
+  }
+
+  // An invalid hostname is treated as unset: no SRS, no postsrsd.
+  assert.strictEqual(postsrsdRequired({ mail }), false);
+  const postsrsd = mailServices.find((service) => service.unit === 'postsrsd');
+  assert.strictEqual(await postsrsd.render({ mail }, agent), null);
+
+  const postfix = mailServices.find((service) => service.unit === 'postfix');
+  const rendered = (await postfix.render({ mail }, agent)).map((file) => file.content).join('\n');
+  assert.doesNotMatch(rendered, /\$\(|touch|evil\.example|mydestination = everything/);
+
+  const opendkim = mailServices.find((service) => service.unit === 'opendkim');
+  const dkimFiles = (await opendkim.render({ mail }, agent)) || [];
+  assert.doesNotMatch(dkimFiles.map((file) => `${file.dest}\n${file.content}`).join('\n'), /etc\/shadow/);
+});

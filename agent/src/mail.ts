@@ -65,7 +65,7 @@ export function missingMailHelper(): boolean {
 
 /** SRS needs the mail hostname as its domain; without one postsrsd stays off. */
 export function postsrsdRequired(config: SiteConfig): boolean {
-  return Boolean(config.mail?.hostname);
+  return Boolean(mailOf(config)?.hostname);
 }
 
 function mailUnits(includePostsrsd: boolean): string[] {
@@ -199,8 +199,31 @@ export function buildHelperLocalConfig(mail: MailConfig, agent: AgentConfig, env
 // --- managed services --------------------------------------------------------
 
 /** Mail is managed only while this agent holds the claim. */
+// Mail names reach a shell-sourced file (/etc/default/postsrsd), line-based
+// daemon configs (main.cf) and cert paths, so only plain DNS names are used.
+const DNS_NAME = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+
+export function isDnsName(name: unknown): name is string {
+  return typeof name === 'string' && DNS_NAME.test(name);
+}
+
+function validName(name: unknown): boolean {
+  if (isDnsName(name)) return true;
+  log.warn(`mail: ignoring invalid domain name ${JSON.stringify(name)}`);
+  return false;
+}
+
+/** The snapshot's mail section with any name that isn't a DNS name dropped
+ * (an invalid hostname is treated as unset). Every render goes through this. */
 function mailOf(config: SiteConfig): MailConfig | null {
-  return config.mail ?? null;
+  const mail = config.mail;
+  if (!mail) return null;
+  return {
+    ...mail,
+    hostname: mail.hostname && validName(mail.hostname) ? mail.hostname : null,
+    receiveDomains: (mail.receiveDomains ?? []).filter(validName),
+    dkim: (mail.dkim ?? []).filter((key) => validName(key.domain)),
+  };
 }
 
 /** Which state to report for postfix (exported for tests). Debian <= 12 runs
@@ -409,7 +432,7 @@ export async function syncMailUnits(
         postsrsdFailed = true;
         log.error(`mail: postsrsd failed to start: ${(err as Error).message}`);
 
-        if (config.mail.hostname) {
+        if (usePostsrsd) {
           const postfix = mailServices.find((service) => service.unit === 'postfix');
           let srsDisabled = false;
           try {

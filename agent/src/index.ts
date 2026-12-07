@@ -73,7 +73,7 @@ async function syncMailLifecycle(cfg: AgentConfig, config: SiteConfig, state: St
       const result = await syncMailUnits(config, state.mailManaged, cfg);
       const postsrsdReady = !postsrsdRequired(config)
         || (result.postsrsdAvailable && state.lastApply.postsrsd !== 'failure');
-      if (postsrsdReady && state.postsrsdUnavailable && config.mail?.hostname) {
+      if (postsrsdReady && state.postsrsdUnavailable && postsrsdRequired(config)) {
         const postfix = mailServices.find((service) => service.unit === 'postfix');
         if (!postfix || await applyService(postfix, config, cfg) === 'failure') {
           throw new Error('could not restore Postfix SRS maps after PostSRSd started');
