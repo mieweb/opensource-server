@@ -22,26 +22,6 @@ module.exports = {
     const q = (id) => queryInterface.quoteIdentifier(id);
 
     await queryInterface.sequelize.transaction(async (transaction) => {
-      // Every row should have a site: TransportServices cascade-delete with
-      // their Service, and Services with their Container. Check before changing
-      // anything, with a clear message rather than a bare NOT NULL violation.
-      const [[{ orphans }]] = await queryInterface.sequelize.query(
-        `
-        SELECT COUNT(*) AS orphans
-        FROM ${q('TransportServices')} ts
-        LEFT JOIN ${q('Services')} s ON s.${q('id')} = ts.${q('serviceId')}
-        LEFT JOIN ${q('Containers')} c ON c.${q('id')} = s.${q('containerId')}
-        WHERE c.${q('siteId')} IS NULL
-        `,
-        { transaction },
-      );
-      if (Number(orphans) > 0) {
-        throw new Error(
-          `${orphans} TransportServices row(s) have no owning container, so their site is unknown. ` +
-            'Delete or fix those rows, then rerun the migration.',
-        );
-      }
-
       // 1. Add siteId (nullable until backfilled).
       await queryInterface.addColumn(
         'TransportServices',
