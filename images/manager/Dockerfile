@@ -31,11 +31,15 @@ COPY images/manager/wait-proxmox-regenerate-snakeoil.conf /etc/systemd/system/po
 # keep the units disabled until then. Dovecot/Postfix read accounts live from
 # Postgres over the local socket; the peer-auth maps (pg_hba/pg_ident) are
 # added by the opensource-server postinst below, so upgrades get them too.
+# The postsrsd postinst generates /etc/postsrsd.secret; drop it in this same
+# layer so instances never share a signing secret — the agent creates a
+# per-instance one before starting postsrsd.
 RUN echo 'postfix postfix/main_mailer_type select No configuration' | debconf-set-selections && \
     apt-get update && \
     apt-get -y install postfix postfix-pgsql dovecot-core dovecot-imapd dovecot-lmtpd dovecot-pgsql opendkim postsrsd && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* && \
+    rm -f /etc/postsrsd.secret && \
     systemctl disable postfix dovecot opendkim postsrsd
 
 # First-boot database initialization.

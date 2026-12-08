@@ -18,6 +18,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { execFileSync } from 'child_process';
 import {
   chownByName,
@@ -40,6 +41,9 @@ const MAIL_UNITS = ['opendkim', 'dovecot', 'postfix', 'opensource-mail-helper'];
 const POSTSRSD_UNIT = 'postsrsd';
 const SRS_FORWARD_PORT = 10001;
 const SRS_REVERSE_PORT = 10002;
+// Per-instance signing secret. Never shipped in an image: anyone holding a
+// shared secret could forge SRS addresses (see ensurePostsrsdSecret).
+const POSTSRSD_SECRET_FILE = process.env.POSTSRSD_SECRET_FILE || '/etc/postsrsd.secret';
 
 // Paths are env-overridable for development stacks; defaults match the
 // packages. Both milter sockets live inside the Postfix chroot so the
@@ -127,6 +131,7 @@ function srsContext(mail: MailConfig) {
     excludeDomains: [...domains].sort(),
     forwardPort: SRS_FORWARD_PORT,
     reversePort: SRS_REVERSE_PORT,
+    secretFile: POSTSRSD_SECRET_FILE,
   };
 }
 
@@ -406,6 +411,28 @@ export function ensureMailProvisioned(agent: AgentConfig): void {
   fs.mkdirSync(OPENDKIM_SOCKET_DIR, { recursive: true });
   chownByName(OPENDKIM_SOCKET_DIR, 'opendkim:postfix');
   fs.chmodSync(OPENDKIM_SOCKET_DIR, 0o2750);
+
+  ensurePostsrsdSecret();
+}
+
+/** Create the PostSRSd secret if missing; an existing one (e.g. from the
+ * Debian postinst on a package install) is kept so SRS addresses already in
+ * flight stay valid. The manager image deletes its build-time copy. */
+export function ensurePostsrsdSecret(file: string = POSTSRSD_SECRET_FILE): void {
+  try {
+    // 'wx' = O_CREAT|O_EXCL: never follows or replaces an existing path.
+    fs.writeFileSync(file, `${crypto.randomBytes(32).toString('base64')}\n`, { mode: 0o600, flag: 'wx' });
+    log.info(`mail: generated PostSRSd secret ${file}`);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+  }
+}
+
+/** True when the last apply ran PostSRSd but it is no longer active. A
+ * cached ETag would otherwise 304 every run and never restart it while
+ * Postfix's SRS lookups fail. */
+export async function postsrsdDown(srsActive: boolean): Promise<boolean> {
+  return srsActive && (await getServiceState(POSTSRSD_UNIT)) !== 'active';
 }
 
 /** Enable+start the mail units while holding the claim; stop+disable them

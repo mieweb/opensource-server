@@ -79,3 +79,24 @@ test('losing the mail-host claim stops every unit this agent started, postsrsd i
     system.stopAndDisableServices = originalStop;
   }
 });
+
+test('postsrsdDown: only when the last apply ran PostSRSd and it is no longer active', async () => {
+  const { postsrsdDown } = require('../dist/mail.js');
+  const originalState = system.getServiceState;
+  const queried = [];
+  try {
+    for (const [srsActive, unitState, expected] of [
+      [true, 'failed', true],
+      [true, 'inactive', true],
+      [true, 'active', false],
+      [false, 'failed', false],
+    ]) {
+      system.getServiceState = async (unit) => { queried.push(unit); return unitState; };
+      assert.strictEqual(await postsrsdDown(srsActive), expected, `${srsActive}/${unitState}`);
+    }
+    // No probe at all when SRS isn't in use (no hostname / not the holder).
+    assert.deepStrictEqual(queried, ['postsrsd', 'postsrsd', 'postsrsd']);
+  } finally {
+    system.getServiceState = originalState;
+  }
+});

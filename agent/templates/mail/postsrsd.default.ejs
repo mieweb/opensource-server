@@ -5,7 +5,7 @@
 SRS_DOMAIN=<%= srs.domain %>
 SRS_EXCLUDE_DOMAINS=<%= srs.excludeDomains.join(',') %>
 SRS_SEPARATOR==
-SRS_SECRET=/etc/postsrsd.secret
+SRS_SECRET=<%= srs.secretFile %>
 SRS_HASHLENGTH=4
 SRS_HASHMIN=4
 SRS_FORWARD_PORT=<%= srs.forwardPort %>

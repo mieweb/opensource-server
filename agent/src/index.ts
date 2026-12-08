@@ -16,7 +16,7 @@ import { State } from './state';
 import { getPrimaryIpv4, getServiceState, findMissingBinaries, disconnectSystemBus } from './system';
 import { checkin } from './api';
 import { services, GROUP_BINARIES, applyService, type ManagedService } from './apply';
-import { mailServices, ensureMailProvisioned, syncMailUnits, stopMailUnitsIfRunning, gcMailboxes, missingMailHelper, postsrsdRequired } from './mail';
+import { mailServices, ensureMailProvisioned, syncMailUnits, stopMailUnitsIfRunning, gcMailboxes, missingMailHelper, postsrsdRequired, postsrsdDown } from './mail';
 import { reconcileVolumes } from './volumes';
 import { log } from './log';
 import type { CheckinRequest, ServiceStatus, SiteConfig } from './types';
@@ -83,6 +83,7 @@ async function syncMailLifecycle(cfg: AgentConfig, config: SiteConfig, state: St
         || state.postsrsdUnavailable !== !postsrsdReady;
       state.mailManaged = result.mailManaged;
       state.postsrsdUnavailable = !postsrsdReady;
+      state.srsActive = result.mailManaged && postsrsdRequired(config);
       if (changed) state.save();
       if (config.mail) gcMailboxes(config.mail);
       return result.success && postsrsdReady;
@@ -91,6 +92,7 @@ async function syncMailLifecycle(cfg: AgentConfig, config: SiteConfig, state: St
       state.mailManaged = false;
       state.save();
     }
+    state.srsActive = false;
     if (!config.mail && state.postsrsdUnavailable) {
       state.postsrsdUnavailable = false;
       state.save();
@@ -113,6 +115,11 @@ async function main(): Promise<void> {
 
   for (let pass = 0; pass < MAX_PASSES; pass++) {
     log.debug(`check-in pass ${pass + 1}/${MAX_PASSES}`);
+    if (state.etag && await postsrsdDown(state.srsActive)) {
+      log.warn('mail: postsrsd is not running; forcing a full re-apply to restart it');
+      state.etag = undefined;
+      state.save();
+    }
     // Remember what this check-in body carries so we can clear it only once the
     // request has actually completed (the manager processes the `volumes` map
     // before computing the ETag, so a 200 or a 304 both mean it was delivered).

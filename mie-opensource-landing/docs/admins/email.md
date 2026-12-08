@@ -10,7 +10,7 @@ The mail IP is the `externalIp` of the mail host's site. Dovecot and Postfix rea
 
 ## Forwarding and SRS
 
-Forwarded copies leave the mail host with the original sender's envelope address, which fails SPF at the destination. The agent runs `postsrsd` (part of the mail stack packages): foreign envelope senders are rewritten to `SRS0=…@<Mail hostname>`, and bounces to those addresses are reversed to the original sender. Senders on your own mail domains are never rewritten.
+Forwarded copies leave the mail host with the original sender's envelope address, which fails SPF at the destination. The agent runs `postsrsd` (part of the mail stack packages): foreign envelope senders are rewritten to `SRS0=…@<Mail hostname>`, and bounces to those addresses are reversed to the original sender. Senders on your own mail domains are never rewritten. The signing secret `/etc/postsrsd.secret` is per instance: the agent creates it if missing (the manager image ships without one) and never replaces an existing one. If `postsrsd` stops, the next agent run (within 30 s) re-applies the mail stack to restart it.
 
 - SRS needs the **Mail hostname** setting; without it forwarding still works, unrewritten.
 - Publish an SPF record for the mail hostname: `<mail hostname>. TXT "v=spf1 a -all"` (or `ip4:<mail IP>`; add the relay's include when using a relayhost).

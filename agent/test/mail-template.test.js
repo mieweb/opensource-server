@@ -173,6 +173,7 @@ const srs = {
   excludeDomains: ['example.com', 'mail.example.com', 'other.example'],
   forwardPort: 10001,
   reversePort: 10002,
+  secretFile: '/etc/postsrsd.secret',
 };
 
 test('postfix main.cf: forwards via proxied SQL alias map; no SRS maps without a mail hostname', async () => {
@@ -197,6 +198,30 @@ test('postfix main.cf + SRS: canonical maps and postsrsd default file', async ()
   assert.match(def, /^SRS_EXCLUDE_DOMAINS=example\.com,mail\.example\.com,other\.example$/m);
   assert.match(def, /^SRS_FORWARD_PORT=10001$/m);
   assert.match(def, /^SRS_LISTEN_ADDR=127\.0\.0\.1$/m);
+  assert.match(def, /^SRS_SECRET=\/etc\/postsrsd\.secret$/m);
+});
+
+test('ensurePostsrsdSecret creates a private per-instance secret once and keeps it', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const { ensurePostsrsdSecret } = require('../dist/mail.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'postsrsd-'));
+  const file = path.join(dir, 'postsrsd.secret');
+  try {
+    ensurePostsrsdSecret(file);
+    const first = fs.readFileSync(file, 'utf8');
+    assert.match(first, /^[A-Za-z0-9+/]{43}=\n$/); // 32 random bytes, base64
+    if (process.platform !== 'win32') assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+
+    ensurePostsrsdSecret(file);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), first);
+
+    const other = path.join(dir, 'other.secret');
+    ensurePostsrsdSecret(other);
+    assert.notStrictEqual(fs.readFileSync(other, 'utf8'), first);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('buildMailContext: SRS only with a mail hostname', () => {
