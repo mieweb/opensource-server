@@ -98,6 +98,13 @@ test('postfix master.cf: TLS-only AUTH submission referencing main.cf policy, no
   // listener, and policy service — no localhost inet plumbing remains.
   assert.doesNotMatch(out, /127\.0\.0\.1:\d+/);
   assert.doesNotMatch(out, /content_filter/);
+  // Submission delivery is bound to the recipients mail-helper checked:
+  // cleanup must not re-expand (mutable) forwards on either submission port,
+  // while inbound smtp keeps normal alias expansion.
+  const service = (name) => new RegExp(`^${name}\\s+inet[\\s\\S]*?(?=^\\S)`, 'm').exec(`${out}\nEND`)[0];
+  assert.match(service('submission'), /-o receive_override_options=no_address_mappings/);
+  assert.match(service('smtps'), /-o receive_override_options=no_address_mappings/);
+  assert.doesNotMatch(service('smtp'), /receive_override_options/);
 });
 
 test('dovecot.conf: SQL auth with the can_send smtp gate, per-domain certs, postfix sockets', async () => {

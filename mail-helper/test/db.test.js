@@ -5,19 +5,30 @@ const assert = require('node:assert');
 
 const { Db } = require('../src/db');
 
-test('resolveRecipients queries chained forwarding targets recursively', async () => {
+test('resolveRecipients returns every traversed alias and the delivery targets', async () => {
   const db = Object.create(Db.prototype);
   let query;
   db.pool = {
     async query(sql, params) {
       query = { sql, params };
-      return { rows: [{ recipient: 'final@example.net' }] };
+      return {
+        rows: [
+          { recipient: 'alias@example.com', delivery: 0 },
+          { recipient: 'Middle@example.com', delivery: '0' },
+          { recipient: 'final@example.net', delivery: 1 },
+        ],
+      };
     },
   };
 
-  assert.deepEqual(await db.resolveRecipients('Alias@Example.COM'), ['final@example.net']);
+  assert.deepEqual(await db.resolveRecipients('Alias@Example.COM'), {
+    traversed: ['alias@example.com', 'middle@example.com', 'final@example.net'],
+    delivery: ['final@example.net'],
+  });
   assert.match(query.sql, /WITH RECURSIVE delivery_recipients/);
   assert.match(query.sql, /JOIN delivery_recipients r ON f\.source = r\.address/);
+  assert.match(query.sql, /THEN 1 ELSE 0 END AS delivery/);
+  assert.doesNotMatch(query.sql, /WHERE NOT EXISTS/); // intermediate aliases are returned too
   assert.deepEqual(query.params, ['alias@example.com']);
   assert.doesNotMatch(query.sql, /CAST/);
 });

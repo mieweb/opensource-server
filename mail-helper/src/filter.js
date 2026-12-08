@@ -16,6 +16,9 @@ function parseAddress(raw) {
   return (match ? match[1] : first).trim().toLowerCase();
 }
 
+const suppressedMessage = (sender) => `5.7.1 Recipient has unsubscribed from ${sender}`;
+const lookupFailedMessage = (err) => `4.3.0 Suppression lookup unavailable (${err.code ?? 'db error'})`;
+
 /**
  * RCPT decision: reject recipients who unsubscribed from this sender. A DB
  * failure DEFERS (fail closed) — delivering to someone who opted out would
@@ -27,32 +30,66 @@ async function rcptDecision(db, sender, recipient) {
   if (!sender) return { action: 'reject', message: '5.7.1 Envelope sender required' };
   if (!recipient) return { action: 'continue' };
   try {
-    // Include the submitted address so enabling forwarding cannot bypass an
-    // existing opt-out on it.
-    const deliveryRecipients = await db.resolveRecipients(recipient);
-    if (await db.isSuppressed(sender, [recipient, ...deliveryRecipients])) {
-      return { action: 'reject', message: `5.7.1 Recipient has unsubscribed from ${sender}` };
+    // Every address the mail passes through, so neither enabling forwarding
+    // nor sitting mid-chain sheds an existing opt-out.
+    const { traversed } = await db.resolveRecipients(recipient);
+    if (await db.isSuppressed(sender, [recipient, ...traversed])) {
+      return { action: 'reject', message: suppressedMessage(sender) };
     }
     return { action: 'continue' };
   } catch (err) {
-    return { action: 'tempfail', message: `4.3.0 Suppression lookup unavailable (${err.code ?? 'db error'})` };
+    return { action: 'tempfail', message: lookupFailedMessage(err) };
+  }
+}
+
+/**
+ * End-of-message: re-resolve the accepted recipients against the current
+ * forwards, re-check suppressions, and return the exact delivery set. The
+ * submission services disable Postfix's own alias expansion
+ * (receive_override_options=no_address_mappings in master.cf) and the milter
+ * replaces the envelope recipients with this set, so a forward changed after
+ * RCPT cannot redirect the message to an address that was never checked.
+ *
+ * @returns {Promise<{action: 'continue'|'reject'|'tempfail', message?: string, delivery?: string[]}>}
+ */
+async function bindRecipients(db, sender, recipients) {
+  try {
+    const traversed = new Set(recipients);
+    const delivery = new Set();
+    const looped = [];
+    for (const recipient of recipients) {
+      const resolved = await db.resolveRecipients(recipient);
+      for (const address of resolved.traversed) traversed.add(address);
+      for (const address of resolved.delivery) delivery.add(address);
+      if (resolved.delivery.length === 0) looped.push(recipient);
+    }
+    if (await db.isSuppressed(sender, [...traversed])) {
+      return { action: 'reject', message: suppressedMessage(sender) };
+    }
+    // Per recipient: a loop must not be dropped silently just because
+    // another recipient of the same message still resolves.
+    if (looped.length > 0) {
+      return { action: 'reject', message: `5.4.6 Forwarding loop for ${looped.join(', ')}` };
+    }
+    return { action: 'continue', delivery: [...delivery] };
+  } catch (err) {
+    return { action: 'tempfail', message: lookupFailedMessage(err) };
   }
 }
 
 /**
  * Headers to add at end-of-message. Tokens identify (account, recipient), so
- * headers are only added when the transaction has exactly one recipient —
- * multi-recipient submissions (rare for app mail) get none.
+ * headers are only added when the message is delivered to exactly one address
+ * (the bound set from bindRecipients) — multi-recipient submissions (rare for
+ * app mail) get none.
  *
  * @returns {Promise<{name: string, value: string}[]>} empty when not applicable
  */
-async function unsubscribeHeaders({ db, unsubscribe }, sender, recipients) {
+async function unsubscribeHeaders({ db, unsubscribe }, sender, deliveryRecipients) {
   const activeKey = (unsubscribe.keys ?? []).find((k) => k.active);
-  if (!activeKey || !unsubscribe.baseUrl || recipients.length !== 1) return [];
+  if (!activeKey || !unsubscribe.baseUrl || deliveryRecipients.length !== 1) return [];
   const account = await db.getSender(sender);
   if (!account || !account.unsubscribeHeaders) return [];
-  const deliveryRecipients = await db.resolveRecipients(recipients[0]);
-  if (deliveryRecipients.length !== 1) return [];
   const [recipient] = deliveryRecipients;
   const token = createUnsubscribeToken({ accountId: account.accountId, recipient }, activeKey);
   return [
@@ -66,4 +103,4 @@ function isUnsubscribeHeader(name) {
   return /^list-unsubscribe(-post)?$/i.test(String(name).trim());
 }
 
-module.exports = { parseAddress, rcptDecision, unsubscribeHeaders, isUnsubscribeHeader };
+module.exports = { parseAddress, rcptDecision, bindRecipients, unsubscribeHeaders, isUnsubscribeHeader };

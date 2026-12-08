@@ -2,8 +2,8 @@
 
 A Postfix [milter](https://www.postfix.org/MILTER_README/) for the mail service (issue #67). It runs pre-queue on the submission ports, listening on a unix socket inside the Postfix chroot, ordered before OpenDKIM so the DKIM signature covers the headers it adds:
 
-- **RCPT**: rejects recipients who one-click-unsubscribed from the authenticated sender (`mail_suppressions_v`) with a synchronous `5.7.1`; database outages defer (fail closed).
-- **End of message**: strips client-forged `List-Unsubscribe` headers and, for single-recipient submissions, injects RFC 8058 one-click headers with an encrypted per-recipient token.
+- **RCPT**: rejects recipients who one-click-unsubscribed from the authenticated sender (`mail_suppressions_v`) with a synchronous `5.7.1`, checking the submitted address and every forwarding alias it passes through (`mail_forwards_v`); database outages defer (fail closed).
+- **End of message**: re-resolves forwards, re-checks suppressions and replaces the envelope recipients with the checked delivery set, so a forward edited mid-transaction cannot redirect mail. The submission services must set `receive_override_options=no_address_mappings` so Postfix does not re-expand forwards afterwards (the agent's `master.cf` does). It also strips client-forged `List-Unsubscribe` headers and, for single-recipient deliveries, injects RFC 8058 one-click headers with an encrypted per-recipient token.
 
 ## Layout
 

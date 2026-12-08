@@ -51,7 +51,7 @@ One-click unsubscribe links (`<manager>/u/<token>`) use the mail host agent's `M
 
 1. Set **Self-managed site id** to the site whose `externalIp` sends mail.
 2. Point Dovecot at `mail_accounts_v` and Postfix at `mail_senders_v` + `mail_recipients_v` (+ `mail_forwards_v` as `virtual_alias_maps` for forwarding), with Dovecot's `quota-status` guarding RCPT. The views are a documented, stable contract — see [Database Schema](../developers/database-schema.md#mail-views).
-3. Export DKIM keys per domain (`GET /api/v1/external-domains/{id}/mail/dkim` — admin-only, audited in the manager log) and use the agent templates under `agent/templates/mail/` as a reference. Run the `opensource-mail-helper` milter yourself for suppressions + unsubscribe headers (it only needs the DB views and the unsubscribe keys in its `config.local.json`), or skip them.
+3. Export DKIM keys per domain (`GET /api/v1/external-domains/{id}/mail/dkim` — admin-only, audited in the manager log) and use the agent templates under `agent/templates/mail/` as a reference. Run the `opensource-mail-helper` milter yourself for suppressions + unsubscribe headers (it only needs the DB views and the unsubscribe keys in its `config.local.json`), or skip them. With the milter, add `-o receive_override_options=no_address_mappings` to your submission services so delivery stays bound to the forwarding targets it checked.
 
 ## DB Roles
 

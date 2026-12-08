@@ -50,7 +50,9 @@ class Db {
     };
   }
 
-  /** Resolve a recipient through local forwarding aliases to delivery targets. */
+  /** Resolve a recipient through local forwarding aliases. `traversed` is every
+   * address mail to it passes through (itself included); `delivery` is where
+   * it lands (no further forwards, or kept as a copy). */
   async resolveRecipients(recipient) {
     // MySQL infers the recursive column width from the anchor value, so widen
     // it to the longest valid address; PostgreSQL infers text.
@@ -63,19 +65,23 @@ class Db {
         FROM mail_forwards_v f
         JOIN delivery_recipients r ON f.source = r.address
       )
-      SELECT DISTINCT r.address AS recipient
-      FROM delivery_recipients r
-      WHERE NOT EXISTS (
-        SELECT 1 FROM mail_forwards_v f
-        WHERE f.source = r.address AND f.destination <> f.source
-      )
-      OR EXISTS (
-        SELECT 1 FROM mail_forwards_v f
-        WHERE f.source = r.address AND f.destination = f.source
-      )`,
+      SELECT DISTINCT r.address AS recipient,
+        CASE WHEN NOT EXISTS (
+          SELECT 1 FROM mail_forwards_v f
+          WHERE f.source = r.address AND f.destination <> f.source
+        )
+        OR EXISTS (
+          SELECT 1 FROM mail_forwards_v f
+          WHERE f.source = r.address AND f.destination = f.source
+        ) THEN 1 ELSE 0 END AS delivery
+      FROM delivery_recipients r`,
       [String(recipient).toLowerCase()],
     );
-    return rows.map((row) => String(row.recipient).toLowerCase());
+    const address = (row) => String(row.recipient).toLowerCase();
+    return {
+      traversed: rows.map(address),
+      delivery: rows.filter((row) => Number(row.delivery) === 1).map(address),
+    };
   }
 
   async isSuppressed(sender, recipient) {
