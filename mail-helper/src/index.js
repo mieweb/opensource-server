@@ -30,6 +30,17 @@ const { Db } = require('./db');
 const { parseAddress, rcptDecision, bindRecipients, unsubscribeHeaders, isUnsubscribeHeader } = require('./filter');
 const { createSrsReverser } = require('./srs');
 
+/**
+ * Milter reply for a non-continue filter decision. One terminal response:
+ * REPLYCODE carries both the verdict and the text (ctx.replyCode would send
+ * a second response and desynchronize the session). Filter messages start
+ * with their enhanced status code ("5.7.1 ...").
+ */
+function milterReply(decision) {
+  const [enhanced, ...text] = decision.message.split(' ');
+  return Decision.replyCode(decision.action === 'reject' ? '550' : '451', text.join(' '), enhanced);
+}
+
 function main() {
   const config = loadConfig();
   const db = new Db(config.db);
@@ -55,13 +66,6 @@ function main() {
     return state;
   };
 
-  // Filter messages start with their enhanced status code ("5.7.1 ...");
-  // the library takes it as a separate argument.
-  const reply = (ctx, code, message) => {
-    const [enhanced, ...text] = message.split(' ');
-    ctx.replyCode(code, text.join(' '), enhanced);
-  };
-
   server.on('mail', (from, ctx) => {
     transactions.delete(ctx); // new transaction on the same connection
     stateOf(ctx).sender = parseAddress(from[0]);
@@ -72,14 +76,7 @@ function main() {
     const state = stateOf(ctx);
     const address = parseAddress(to[0]);
     const decision = await rcptDecision(db, state.sender, address, reverseSrs);
-    if (decision.action === 'reject') {
-      reply(ctx, '550', decision.message);
-      return Decision.reject();
-    }
-    if (decision.action === 'tempfail') {
-      reply(ctx, '451', decision.message);
-      return Decision.tempfail();
-    }
+    if (decision.action !== 'continue') return milterReply(decision);
     // Keep the raw RCPT argument: deleteRecipient must match it.
     state.recipients.push({ address, raw: to[0] });
     return Decision.continue();
@@ -100,14 +97,7 @@ function main() {
     try {
       // Fail closed: delivery must be bound to addresses that passed the check.
       const bound = await bindRecipients(db, state.sender, state.recipients.map((r) => r.address), reverseSrs);
-      if (bound.action === 'reject') {
-        reply(ctx, '550', bound.message);
-        return Decision.reject();
-      }
-      if (bound.action === 'tempfail') {
-        reply(ctx, '451', bound.message);
-        return Decision.tempfail();
-      }
+      if (bound.action !== 'continue') return milterReply(bound);
       const delivery = new Set(bound.delivery);
       const submitted = new Set(state.recipients.map((r) => r.address));
       for (const recipient of state.recipients) {
@@ -150,6 +140,8 @@ function main() {
     console.log(`mail-helper: milter listening on ${config.socket}`);
   });
 }
+
+module.exports = { milterReply };
 
 if (require.main === module) {
   main().catch((err) => {
