@@ -19,21 +19,26 @@ function parseAddress(raw) {
 const suppressedMessage = (sender) => `5.7.1 Recipient has unsubscribed from ${sender}`;
 const lookupFailedMessage = (err) => `4.3.0 Suppression lookup unavailable (${err.code ?? 'db error'})`;
 
+const identity = async (address) => address;
+
 /**
  * RCPT decision: reject recipients who unsubscribed from this sender. A DB
  * failure DEFERS (fail closed) — delivering to someone who opted out would
  * break the synchronous suppression guarantee, so Postfix must retry.
+ * `reverseSrs` maps a reply to our SRS address back to the original sender
+ * (see srs.js) so that address is what gets checked.
  *
  * @returns {Promise<{action: 'continue'|'reject'|'tempfail', message?: string}>}
  */
-async function rcptDecision(db, sender, recipient) {
+async function rcptDecision(db, sender, recipient, reverseSrs = identity) {
   if (!sender) return { action: 'reject', message: '5.7.1 Envelope sender required' };
   if (!recipient) return { action: 'continue' };
   try {
+    const address = await reverseSrs(recipient);
     // Every address the mail passes through, so neither enabling forwarding
     // nor sitting mid-chain sheds an existing opt-out.
-    const { traversed } = await db.resolveRecipients(recipient);
-    if (await db.isSuppressed(sender, [recipient, ...traversed])) {
+    const { traversed } = await db.resolveRecipients(address);
+    if (await db.isSuppressed(sender, [recipient, address, ...traversed])) {
       return { action: 'reject', message: suppressedMessage(sender) };
     }
     return { action: 'continue' };
@@ -49,16 +54,17 @@ async function rcptDecision(db, sender, recipient) {
  * (receive_override_options=no_address_mappings in master.cf) and the milter
  * replaces the envelope recipients with this set, so a forward changed after
  * RCPT cannot redirect the message to an address that was never checked.
+ * SRS replies are reversed first, since Postfix no longer does it here.
  *
  * @returns {Promise<{action: 'continue'|'reject'|'tempfail', message?: string, delivery?: string[]}>}
  */
-async function bindRecipients(db, sender, recipients) {
+async function bindRecipients(db, sender, recipients, reverseSrs = identity) {
   try {
     const traversed = new Set(recipients);
     const delivery = new Set();
     const looped = [];
     for (const recipient of recipients) {
-      const resolved = await db.resolveRecipients(recipient);
+      const resolved = await db.resolveRecipients(await reverseSrs(recipient));
       for (const address of resolved.traversed) traversed.add(address);
       for (const address of resolved.delivery) delivery.add(address);
       if (resolved.delivery.length === 0) looped.push(recipient);

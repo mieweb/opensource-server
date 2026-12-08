@@ -16,8 +16,8 @@ smtp        inet  n       -       y       -       -       smtpd
 # re-expand forwards here — mail-helper rewrites the envelope recipients to
 # the forwarding targets it checked at end of message, so a forward edited
 # mid-transaction cannot redirect mail to an unchecked (suppressed) address.
-# (It also skips canonical/SRS rewriting, which never applies to our own
-# hosted senders.)
+# (It also skips canonical maps: SRS never rewrites our own hosted senders,
+# and mail-helper reverses replies to our SRS addresses itself.)
 submission  inet  n       -       y       -       -       smtpd
   -o syslog_name=postfix/submission
   -o smtpd_tls_security_level=encrypt

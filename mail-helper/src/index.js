@@ -28,10 +28,12 @@ const { Decision, MilterServer, SMFIF } = require('milter');
 const { loadConfig } = require('./config');
 const { Db } = require('./db');
 const { parseAddress, rcptDecision, bindRecipients, unsubscribeHeaders, isUnsubscribeHeader } = require('./filter');
+const { createSrsReverser } = require('./srs');
 
 function main() {
   const config = loadConfig();
   const db = new Db(config.db);
+  const reverseSrs = createSrsReverser(config.srs);
 
   const server = new MilterServer({
     socketPath: config.socket,
@@ -69,7 +71,7 @@ function main() {
   server.on('rcpt', async (to, ctx) => {
     const state = stateOf(ctx);
     const address = parseAddress(to[0]);
-    const decision = await rcptDecision(db, state.sender, address);
+    const decision = await rcptDecision(db, state.sender, address, reverseSrs);
     if (decision.action === 'reject') {
       reply(ctx, '550', decision.message);
       return Decision.reject();
@@ -97,7 +99,7 @@ function main() {
     const state = stateOf(ctx);
     try {
       // Fail closed: delivery must be bound to addresses that passed the check.
-      const bound = await bindRecipients(db, state.sender, state.recipients.map((r) => r.address));
+      const bound = await bindRecipients(db, state.sender, state.recipients.map((r) => r.address), reverseSrs);
       if (bound.action === 'reject') {
         reply(ctx, '550', bound.message);
         return Decision.reject();

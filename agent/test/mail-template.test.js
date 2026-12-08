@@ -296,3 +296,13 @@ test('mail names that are not DNS names never reach rendered configs', async () 
   const dkimFiles = (await opendkim.render({ mail }, agent)) || [];
   assert.doesNotMatch(dkimFiles.map((file) => `${file.dest}\n${file.content}`).join('\n'), /etc\/shadow/);
 });
+
+test('mail-helper overlay carries the SRS reverse endpoint only with a mail hostname', async () => {
+  const { mailServices } = require('../dist/mail.js');
+  const helper = mailServices.find((service) => service.unit === 'opensource-mail-helper');
+  const agent = { stateDir: '/var/lib/opensource-agent', managerUrl: 'https://manager.example.com' };
+  const overlay = async (mail) => JSON.parse((await helper.render({ mail }, agent))[0].content);
+
+  assert.deepStrictEqual((await overlay(context.mail)).srs, { host: '127.0.0.1', port: 10002, domain: 'mail.example.com' });
+  assert.strictEqual((await overlay({ ...context.mail, hostname: null })).srs, null);
+});

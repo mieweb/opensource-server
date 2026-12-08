@@ -129,6 +129,30 @@ test('bindRecipients DEFERS on DB failure (fail closed)', async () => {
   assert.match(bound.message, /^4\.3\.0 /);
 });
 
+// Replies to our SRS Return-Path: Postfix no longer reverses them on submission.
+const reverseSrs = async (address) => ({
+  'srs0=h=tt=example.net=optedout@mail.example.com': 'optedout@example.net',
+  'srs0=h=tt=example.net=sender@mail.example.com': 'sender@example.net',
+}[address] ?? address);
+
+test('SRS replies are suppression-checked as the original sender address', async () => {
+  const hit = await rcptDecision(db, 'app@example.com', 'srs0=h=tt=example.net=optedout@mail.example.com', reverseSrs);
+  assert.equal(hit.action, 'reject');
+  const bound = await bindRecipients(db, 'app@example.com', ['srs0=h=tt=example.net=optedout@mail.example.com'], reverseSrs);
+  assert.equal(bound.action, 'reject');
+});
+
+test('SRS replies are delivered to the reversed address', async () => {
+  const bound = await bindRecipients(db, 'app@example.com', ['srs0=h=tt=example.net=sender@mail.example.com'], reverseSrs);
+  assert.deepEqual(bound, { action: 'continue', delivery: ['sender@example.net'] });
+});
+
+test('an SRS lookup failure DEFERS (fail closed)', async () => {
+  const down = async () => { throw Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }); };
+  assert.equal((await rcptDecision(db, 'app@example.com', 'x@y.z', down)).action, 'tempfail');
+  assert.equal((await bindRecipients(db, 'app@example.com', ['x@y.z'], down)).action, 'tempfail');
+});
+
 test('rcptDecision rejects a null envelope sender', async () => {
   const decision = await rcptDecision(db, '', 'optedout@example.net');
   assert.equal(decision.action, 'reject');

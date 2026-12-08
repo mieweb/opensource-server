@@ -198,6 +198,12 @@ export function buildHelperLocalConfig(mail: MailConfig, agent: AgentConfig, env
       baseUrl: agent.managerUrl,
       keys: mail.unsubscribe.keys,
     },
+    // Submission skips Postfix's recipient_canonical_maps (master.cf
+    // no_address_mappings), so the helper reverses replies to our SRS
+    // addresses itself through PostSRSd's reverse table.
+    srs: mail.hostname
+      ? { host: '127.0.0.1', port: SRS_REVERSE_PORT, domain: mail.hostname }
+      : null,
   }, null, 2)}\n`;
 }
 
