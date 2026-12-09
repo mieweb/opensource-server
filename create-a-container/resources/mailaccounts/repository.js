@@ -1,7 +1,8 @@
-const { MailAccount, MailSuppression, ExternalDomain, User, Setting } = require('../../models');
+const { MailAccount, MailForward, MailSuppression, ExternalDomain, User, Setting } = require('../../models');
 
-// Always loaded with the owning user and domain (incl. mail gates) so the
-// serializer can compose the address and send/receive state.
+// Always loaded with the owning user, domain (incl. mail gates) and forwards
+// so the serializer can compose the address, send/receive state and
+// forwarding set.
 const INCLUDES = [
   {
     model: ExternalDomain,
@@ -9,6 +10,7 @@ const INCLUDES = [
     attributes: ['id', 'name', 'mailEnabled', 'mailDnsVerified', 'mailMxVerified'],
   },
   { model: User, as: 'owner', attributes: ['uidNumber', 'uid'] },
+  { model: MailForward, as: 'forwards', attributes: ['address'] },
 ];
 
 async function findAll(where = {}) {
@@ -31,18 +33,56 @@ async function create(fields) {
   return findById(account.id);
 }
 
+/** Replace an account's forwarding set (empty array clears it). */
+async function replaceForwards(account, forwards, transaction) {
+  await MailForward.destroy({ where: { mailAccountId: account.id }, transaction });
+  await MailForward.bulkCreate(
+    forwards.map((address) => ({ mailAccountId: account.id, address })),
+    { transaction },
+  );
+}
+
 /** Bring a soft-deleted account back under a fresh owner/credentials while
- *  keeping its id — and therefore its MailSuppressions. */
-async function restore(account, fields) {
+ *  keeping its id — and therefore its MailSuppressions. Forwards are cleared:
+ *  they belonged to the previous owner. Returns null when the row changed
+ *  since the caller checked it (no longer deleted, e.g. restored and handed to
+ *  another user, or now owned by someone other than expectedOwnerUidNumber). */
+async function restore(account, fields, { expectedOwnerUidNumber } = {}) {
   return MailAccount.sequelize.transaction(async (transaction) => {
-    await account.restore({ transaction });
-    await account.update(fields, { transaction });
-    return MailAccount.findByPk(account.id, { include: INCLUDES, transaction });
+    const lockedAccount = await MailAccount.findByPk(account.id, {
+      paranoid: false,
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!lockedAccount || !lockedAccount.deletedAt || (expectedOwnerUidNumber !== undefined
+      && lockedAccount.uidNumber !== expectedOwnerUidNumber)) {
+      return null;
+    }
+    await lockedAccount.restore({ transaction });
+    await lockedAccount.update(fields, { transaction });
+    await replaceForwards(lockedAccount, [], transaction);
+    return MailAccount.findByPk(lockedAccount.id, { include: INCLUDES, transaction });
   });
 }
 
-async function update(account, fields) {
-  await account.update(fields);
+/** `forwards` (optional) replaces the forwarding set atomically with the update. */
+async function update(account, fields, forwards, { expectedOwnerUidNumber } = {}) {
+  const updated = await MailAccount.sequelize.transaction(async (transaction) => {
+    const lockedAccount = await MailAccount.findByPk(account.id, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!lockedAccount || (expectedOwnerUidNumber !== undefined
+      && lockedAccount.uidNumber !== expectedOwnerUidNumber)) {
+      return false;
+    }
+
+    await lockedAccount.update(fields, { transaction });
+    // Only skip when forwards is truly "not provided"; allow [] to clear.
+    if (forwards !== undefined) await replaceForwards(lockedAccount, forwards, transaction);
+    return true;
+  });
+  if (!updated) return null;
   return findById(account.id);
 }
 

@@ -10,9 +10,25 @@ const assert = require('node:assert');
 const crypto = require('crypto');
 
 const { parseAddress, rcptDecision, unsubscribeHeaders, isUnsubscribeHeader } = require('../src/filter');
+const { verifyUnsubscribeToken } = require('../src/unsubscribe-token');
 
 const key = { kid: 'a1b2c3d4', secret: crypto.randomBytes(32).toString('base64'), active: true };
 const unsubscribe = { baseUrl: 'https://manager.example.com', keys: [key] };
+
+// A source listed among its own destinations keeps a copy (as in mail_forwards_v).
+const forwards = {
+  'alias@example.com': ['forward@example.com'],
+  'forward@example.com': ['optedout@example.net'],
+  'branch@example.com': ['safe@example.net', 'optedout@example.net'],
+  'optedout-alias@example.com': ['safe@example.net'],
+  // A -> B -> C where B opted out and forwards without keeping a copy.
+  'chain-a@example.com': ['chain-b@example.com'],
+  'chain-b@example.com': ['safe@example.net'],
+  'keeper@example.com': ['keeper@example.com', 'safe@example.net'],
+  'solo@example.com': ['dest@example.net'],
+};
+
+const SUPPRESSED = new Set(['optedout@example.net', 'optedout-alias@example.com', 'chain-b@example.com']);
 
 const db = {
   async getSender(address) {
@@ -20,8 +36,22 @@ const db = {
     if (address === 'quiet@example.com') return { accountId: 'acc-2', unsubscribeHeaders: false };
     return null;
   },
+  async resolveRecipients(address) {
+    const pending = [address];
+    const traversed = new Set();
+    const delivery = new Set();
+    while (pending.length) {
+      const current = pending.pop();
+      if (traversed.has(current)) continue;
+      traversed.add(current);
+      const destinations = forwards[current];
+      if (!destinations || destinations.includes(current)) delivery.add(current);
+      if (destinations) pending.push(...destinations.filter((d) => d !== current));
+    }
+    return { traversed: [...traversed], delivery: [...delivery] };
+  },
   async isSuppressed(sender, recipient) {
-    return sender === 'app@example.com' && recipient === 'optedout@example.net';
+    return sender === 'app@example.com' && recipient.some((r) => SUPPRESSED.has(r));
   },
 };
 
@@ -38,6 +68,28 @@ test('rcptDecision rejects suppressed recipients with 5.7.1', async () => {
 
   const miss = await rcptDecision(db, 'app@example.com', 'someone@example.net');
   assert.equal(miss.action, 'continue');
+});
+
+test('rcptDecision checks suppression on a chained forward destination', async () => {
+  const hit = await rcptDecision(db, 'app@example.com', 'alias@example.com');
+  assert.equal(hit.action, 'reject');
+  assert.match(hit.message, /^5\.7\.1 /);
+});
+
+test('rcptDecision checks every destination of a forwarding branch', async () => {
+  const hit = await rcptDecision(db, 'app@example.com', 'branch@example.com');
+  assert.equal(hit.action, 'reject');
+});
+
+test('rcptDecision keeps suppressions on an address that became a forward-only alias', async () => {
+  const hit = await rcptDecision(db, 'app@example.com', 'optedout-alias@example.com');
+  assert.equal(hit.action, 'reject');
+});
+
+test('rcptDecision checks intermediate forward-only aliases (A -> B -> C, B opted out)', async () => {
+  const hit = await rcptDecision(db, 'app@example.com', 'chain-a@example.com');
+  assert.equal(hit.action, 'reject');
+  assert.match(hit.message, /^5\.7\.1 /);
 });
 
 test('rcptDecision rejects a null envelope sender', async () => {
@@ -58,6 +110,19 @@ test('unsubscribeHeaders adds tokenized headers for one opted-in recipient', asy
   assert.equal(headers.length, 2);
   assert.match(headers[0].value, /^<https:\/\/manager\.example\.com\/u\/[A-Za-z0-9_-]+>$/);
   assert.equal(headers[1].value, 'List-Unsubscribe=One-Click');
+});
+
+test('unsubscribeHeaders token targets the final forwarding destination', async () => {
+  const { delivery } = await db.resolveRecipients('solo@example.com');
+  const headers = await unsubscribeHeaders({ db, unsubscribe }, 'app@example.com', delivery);
+  const token = /\/u\/([A-Za-z0-9_-]+)>/.exec(headers[0].value)[1];
+  assert.equal(verifyUnsubscribeToken(token, [key]).recipient, 'dest@example.net');
+});
+
+test('unsubscribeHeaders are omitted when forwards resolve to multiple recipients', async () => {
+  const { delivery } = await db.resolveRecipients('keeper@example.com');
+  const headers = await unsubscribeHeaders({ db, unsubscribe }, 'app@example.com', delivery);
+  assert.deepEqual(headers, []);
 });
 
 test('unsubscribeHeaders is skipped when not applicable', async () => {

@@ -94,9 +94,24 @@ describe('createAccount', () => {
       uidNumber: user.uidNumber,
       enabled: true,
       unsubscribeHeaders: true,
+      forwardKeepCopy: true,
       lastRotatedAt: null,
     });
     expect(account.id).toBe(deleted.id);
+    expect(repo.restore.mock.calls[0][2]).toEqual({ expectedOwnerUidNumber: user.uidNumber });
+  });
+
+  test('a restore that lost the race (row changed under the lock) is 409, not a takeover', async () => {
+    repo.findByAddress.mockResolvedValue(accountRow({ deletedAt: new Date() }));
+    repo.restore.mockResolvedValue(null);
+    await expect(svc.createAccount(session, { externalDomainId: 1, localPart: 'app' }))
+      .rejects.toMatchObject({ status: 409, code: 'address_taken' });
+  });
+
+  test('admins restore without an owner guard', async () => {
+    repo.findByAddress.mockResolvedValue(accountRow({ deletedAt: new Date() }));
+    await svc.createAccount(adminSession, { externalDomainId: 1, localPart: 'app' });
+    expect(repo.restore.mock.calls[0][2]).toEqual({ expectedOwnerUidNumber: undefined });
   });
 
   test('only admins can set a quota at create', async () => {
@@ -112,6 +127,7 @@ describe('updateAccount', () => {
     repo.findById.mockResolvedValue(accountRow());
     await svc.updateAccount(session, 'x-id', { enabled: false, unsubscribeHeaders: false });
     expect(repo.update.mock.calls[0][1]).toEqual({ enabled: false, unsubscribeHeaders: false });
+    expect(repo.update.mock.calls[0][3]).toEqual({ expectedOwnerUidNumber: user.uidNumber });
 
     await expect(svc.updateAccount(session, 'x-id', { quotaMb: 5 }))
       .rejects.toMatchObject({ status: 403, code: 'admin_required' });
@@ -129,6 +145,9 @@ describe('updateAccount', () => {
     });
     await svc.updateAccount(adminSession, 'x-id', { username: 'bob' });
     expect(repo.update.mock.calls[0][1]).toEqual({ uidNumber: 3002 });
+    // The previous owner's forwards are cleared on transfer.
+    expect(repo.update.mock.calls[0][2]).toEqual([]);
+    expect(repo.update.mock.calls[0][3]).toEqual({ expectedOwnerUidNumber: undefined });
 
     await expect(svc.updateAccount(adminSession, 'x-id', { username: 'carol' }))
       .rejects.toMatchObject({ status: 422, code: 'user_inactive' });
@@ -140,6 +159,50 @@ describe('updateAccount', () => {
     repo.findById.mockResolvedValue(accountRow({ uidNumber: 9999 }));
     await expect(svc.updateAccount(session, 'x-id', { enabled: false }))
       .rejects.toMatchObject({ status: 404 });
+  });
+
+  test('owner can set forwards (deduped) and keep-copy; omitted forwards are untouched', async () => {
+    repo.findById.mockResolvedValue(accountRow());
+    await svc.updateAccount(session, 'x-id', {
+      forwards: ['a@gmail.com', 'b@other.org', 'a@gmail.com'],
+      forwardKeepCopy: false,
+    });
+    expect(repo.update.mock.calls[0][1]).toEqual({ forwardKeepCopy: false });
+    expect(repo.update.mock.calls[0][2]).toEqual(['a@gmail.com', 'b@other.org']);
+
+    await svc.updateAccount(session, 'x-id', { description: 'x' });
+    expect(repo.update.mock.calls[1][2]).toBeUndefined();
+  });
+
+  test('owner receives not found if ownership changes before the update commits', async () => {
+    repo.findById.mockResolvedValue(accountRow());
+    repo.update.mockResolvedValue(null);
+
+    await expect(svc.updateAccount(session, 'x-id', { forwards: ['new@example.net'] }))
+      .rejects.toMatchObject({ status: 404, code: 'not_found' });
+    expect(repo.update).toHaveBeenCalledWith(
+      expect.any(Object),
+      {},
+      ['new@example.net'],
+      { expectedOwnerUidNumber: user.uidNumber },
+    );
+  });
+
+  test('forwarding to the account itself is rejected', async () => {
+    repo.findById.mockResolvedValue(accountRow());
+    await expect(svc.updateAccount(session, 'x-id', { forwards: ['app@example.com'] }))
+      .rejects.toMatchObject({ status: 422, code: 'forward_to_self' });
+  });
+});
+
+describe('updateMailAccount validator', () => {
+  const { updateMailAccount } = require('../validator');
+
+  test('lowercases forwards and caps them at 5', () => {
+    expect(updateMailAccount.parse({ forwards: [' A@Gmail.com '] }).forwards).toEqual(['a@gmail.com']);
+    expect(updateMailAccount.safeParse({ forwards: ['not-an-address'] }).success).toBe(false);
+    const six = Array.from({ length: 6 }, (_, i) => `u${i}@x.org`);
+    expect(updateMailAccount.safeParse({ forwards: six }).success).toBe(false);
   });
 });
 

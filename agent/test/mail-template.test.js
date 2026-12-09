@@ -30,6 +30,8 @@ const context = {
     unsubscribe: { keys: [] },
   },
   stateDir: '/var/lib/opensource-agent/mail',
+  srs: null,
+  acceptDomains: ['example.com'],
   helperMilter: 'unix:mail-helper/milter.sock',
   opendkimMilter: 'unix:opendkim/opendkim.sock',
   opendkimSocket: 'local:/var/spool/postfix/opendkim/opendkim.sock',
@@ -65,6 +67,9 @@ test('postfix main.cf: live recipient map, sender ownership, size limit, SNI, mi
   assert.match(out, /virtual_mailbox_maps = proxy:pgsql:\/etc\/postfix\/sql\/mailboxes\.cf/);
   assert.doesNotMatch(out, /static:x/);
   assert.match(out, /check_policy_service unix:private\/quota-status/);
+  // Unknown recipients rejected by Postfix before the policy service, which
+  // answers DUNNO for non-mailboxes (SRS bounce addresses must pass).
+  assert.match(out, /reject_unauth_destination, reject_unlisted_recipient, check_recipient_access proxy:pgsql:\/etc\/postfix\/sql\/forward-only\.cf, check_policy_service/);
   assert.match(out, /smtpd_sender_login_maps = proxy:pgsql:\/etc\/postfix\/sql\/senders\.cf/);
   assert.match(out, /tls_server_sni_maps = hash:\/etc\/postfix\/sni_map/);
   // Helper milter first, OpenDKIM second — the signature covers added headers.
@@ -104,6 +109,7 @@ test('dovecot.conf: SQL auth with the can_send smtp gate, per-domain certs, post
   assert.match(out, /unix_listener \/var\/spool\/postfix\/private\/auth/);
   assert.match(out, /unix_listener \/var\/spool\/postfix\/private\/dovecot-lmtp/);
   assert.match(out, /quota-status -p postfix/);
+  assert.match(out, /^quota_status_nouser = DUNNO$/m);
   assert.match(out, /auth_allow_cleartext = no/);
 });
 
@@ -155,4 +161,131 @@ test('sql maps, vdomains, and sni_map list the right entries', async () => {
   );
   assert.match(await render('mail/postfix-sql-mailboxes.cf.ejs'), /SELECT 1 FROM mail_recipients_v WHERE recipient = '%s'/);
   assert.match(await render('mail/postfix-sql-senders.cf.ejs'), /SELECT login FROM mail_senders_v WHERE sender = '%s'/);
+  assert.match(await render('mail/postfix-sql-forwards.cf.ejs'), /SELECT destination FROM mail_forwards_v WHERE source = '%s'/);
+  const forwardOnly = await render('mail/postfix-sql-forward-only.cf.ejs');
+  assert.match(forwardOnly, /SELECT 'OK' FROM mail_forwards_v f WHERE f\.source = '%s'/);
+  assert.match(forwardOnly, /f\.destination <> f\.source AND NOT EXISTS/);
+  assert.match(forwardOnly, /destination = local_copy\.source/);
+});
+
+const srs = {
+  domain: 'mail.example.com',
+  excludeDomains: ['example.com', 'mail.example.com', 'other.example'],
+  forwardPort: 10001,
+  reversePort: 10002,
+  secretFile: '/etc/postsrsd.secret',
+};
+
+test('postfix main.cf: forwards via proxied SQL alias map; no SRS maps without a mail hostname', async () => {
+  const out = await render('mail/postfix-main.cf.ejs');
+  assert.match(out, /virtual_alias_maps = proxy:pgsql:\/etc\/postfix\/sql\/forwards\.cf/);
+  assert.doesNotMatch(out, /canonical_maps/);
+});
+
+test('postfix main.cf + SRS: canonical maps and postsrsd default file', async () => {
+  const data = { ...context, srs, acceptDomains: ['example.com', 'mail.example.com'] };
+  const main = await render('mail/postfix-main.cf.ejs', data);
+  assert.match(main, /sender_canonical_maps = tcp:127\.0\.0\.1:10001/);
+  assert.match(main, /sender_canonical_classes = envelope_sender/);
+  assert.match(main, /recipient_canonical_maps = tcp:127\.0\.0\.1:10002/);
+  assert.match(main, /recipient_canonical_classes = envelope_recipient, header_recipient/);
+
+  // The SRS domain is accepted so bounces to SRS0= addresses come back.
+  assert.match(await render('mail/postfix-vdomains.ejs', data), /^mail\.example\.com ok$/m);
+
+  const def = await render('mail/postsrsd.default.ejs', data);
+  assert.match(def, /^SRS_DOMAIN=mail\.example\.com$/m);
+  assert.match(def, /^SRS_EXCLUDE_DOMAINS=example\.com,mail\.example\.com,other\.example$/m);
+  assert.match(def, /^SRS_FORWARD_PORT=10001$/m);
+  assert.match(def, /^SRS_LISTEN_ADDR=127\.0\.0\.1$/m);
+  assert.match(def, /^SRS_SECRET=\/etc\/postsrsd\.secret$/m);
+});
+
+test('ensurePostsrsdSecret creates a private per-instance secret once and keeps it', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const { ensurePostsrsdSecret } = require('../dist/mail.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'postsrsd-'));
+  const file = path.join(dir, 'postsrsd.secret');
+  try {
+    ensurePostsrsdSecret(file);
+    const first = fs.readFileSync(file, 'utf8');
+    assert.match(first, /^[A-Za-z0-9+/]{43}=\n$/); // 32 random bytes, base64
+    if (process.platform !== 'win32') assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+
+    ensurePostsrsdSecret(file);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), first);
+
+    const other = path.join(dir, 'other.secret');
+    ensurePostsrsdSecret(other);
+    assert.notStrictEqual(fs.readFileSync(other, 'utf8'), first);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('buildMailContext: SRS only with a mail hostname', () => {
+  const { buildMailContext } = require('../dist/mail.js');
+  const agent = { stateDir: '/var/lib/opensource-agent' };
+  const withSrs = buildMailContext(context.mail, agent, {});
+  assert.deepStrictEqual(withSrs.srs, srs);
+  assert.deepStrictEqual(withSrs.acceptDomains, ['example.com', 'mail.example.com']);
+
+  const noHost = buildMailContext({ ...context.mail, hostname: null }, agent, {});
+  assert.strictEqual(noHost.srs, null);
+  assert.deepStrictEqual(noHost.acceptDomains, ['example.com']);
+
+  const unavailable = buildMailContext(context.mail, agent, {}, false);
+  assert.strictEqual(unavailable.srs, null);
+  assert.deepStrictEqual(unavailable.acceptDomains, ['example.com']);
+});
+
+test('postfix render disables SRS maps when postsrsd is unavailable', async () => {
+  const { mailServices } = require('../dist/mail.js');
+  const postfix = mailServices.find((service) => service.unit === 'postfix');
+  const agent = { stateDir: '/var/lib/opensource-agent' };
+  const files = await postfix.render({ mail: context.mail }, agent, { disableSrs: true });
+  const main = files.find((file) => file.dest === '/etc/postfix/main.cf').content;
+  assert.doesNotMatch(main, /sender_canonical_maps|recipient_canonical_maps/);
+});
+
+test('postsrsd config and Postfix SRS maps render whenever a mail hostname is set', async () => {
+  const { mailServices } = require('../dist/mail.js');
+  const agent = { stateDir: '/var/lib/opensource-agent' };
+  const postfix = mailServices.find((service) => service.unit === 'postfix');
+  const postsrsd = mailServices.find((service) => service.unit === 'postsrsd');
+  const files = await postfix.render({ mail: context.mail }, agent);
+  const main = files.find((file) => file.dest === '/etc/postfix/main.cf').content;
+  assert.match(main, /sender_canonical_maps/);
+  assert.deepStrictEqual((await postsrsd.render({ mail: context.mail }, agent)).map((f) => f.dest), ['/etc/default/postsrsd']);
+});
+
+test('mail names that are not DNS names never reach rendered configs', async () => {
+  const { mailServices, isDnsName, postsrsdRequired } = require('../dist/mail.js');
+  const agent = { stateDir: '/var/lib/opensource-agent' };
+  const injected = 'mail.example.com$(touch /tmp/pwned)';
+  const mail = {
+    ...context.mail,
+    hostname: injected,
+    receiveDomains: ['example.com', 'evil.example\nmydestination = everything'],
+    dkim: [...context.mail.dkim, { domain: '../../etc/shadow', selector: 's', privateKey: 'PEM3' }],
+  };
+
+  assert.strictEqual(isDnsName('mail.example.com'), true);
+  for (const bad of [injected, 'a..b', '-a.example', 'a b.example', '../x', '', null]) {
+    assert.strictEqual(isDnsName(bad), false, JSON.stringify(bad));
+  }
+
+  // An invalid hostname is treated as unset: no SRS, no postsrsd.
+  assert.strictEqual(postsrsdRequired({ mail }), false);
+  const postsrsd = mailServices.find((service) => service.unit === 'postsrsd');
+  assert.strictEqual(await postsrsd.render({ mail }, agent), null);
+
+  const postfix = mailServices.find((service) => service.unit === 'postfix');
+  const rendered = (await postfix.render({ mail }, agent)).map((file) => file.content).join('\n');
+  assert.doesNotMatch(rendered, /\$\(|touch|evil\.example|mydestination = everything/);
+
+  const opendkim = mailServices.find((service) => service.unit === 'opendkim');
+  const dkimFiles = (await opendkim.render({ mail }, agent)) || [];
+  assert.doesNotMatch(dkimFiles.map((file) => `${file.dest}\n${file.content}`).join('\n'), /etc\/shadow/);
 });

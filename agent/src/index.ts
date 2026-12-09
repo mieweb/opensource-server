@@ -16,7 +16,7 @@ import { State } from './state';
 import { getPrimaryIpv4, getServiceState, findMissingBinaries, disconnectSystemBus } from './system';
 import { checkin } from './api';
 import { services, GROUP_BINARIES, applyService, type ManagedService } from './apply';
-import { mailServices, ensureMailProvisioned, syncMailUnits, stopMailUnitsIfRunning, gcMailboxes, missingMailHelper } from './mail';
+import { mailServices, ensureMailProvisioned, syncMailUnits, stopMailUnitsIfRunning, gcMailboxes, missingMailHelper, postsrsdRequired, postsrsdDown } from './mail';
 import { reconcileVolumes } from './volumes';
 import { log } from './log';
 import type { CheckinRequest, ServiceStatus, SiteConfig } from './types';
@@ -67,22 +67,40 @@ async function buildCheckinBody(cfg: AgentConfig, state: State): Promise<Checkin
  * mail stack this agent started (and ONLY one it started: state.mailManaged
  * guards against touching a host's own unrelated postfix/dovecot).
  * Failures are logged, not fatal — the next timer run retries. */
-async function syncMailLifecycle(cfg: AgentConfig, config: SiteConfig, state: State): Promise<void> {
+async function syncMailLifecycle(cfg: AgentConfig, config: SiteConfig, state: State): Promise<boolean> {
   try {
     if (cfg.services.includes('mail')) {
-      const mailManaged = await syncMailUnits(config, state.mailManaged);
-      if (mailManaged !== state.mailManaged) {
-        state.mailManaged = mailManaged;
-        state.save();
+      const result = await syncMailUnits(config, state.mailManaged, cfg);
+      const postsrsdReady = !postsrsdRequired(config)
+        || (result.postsrsdAvailable && state.lastApply.postsrsd !== 'failure');
+      if (postsrsdReady && state.postsrsdUnavailable && postsrsdRequired(config)) {
+        const postfix = mailServices.find((service) => service.unit === 'postfix');
+        if (!postfix || await applyService(postfix, config, cfg) === 'failure') {
+          throw new Error('could not restore Postfix SRS maps after PostSRSd started');
+        }
       }
+      const changed = state.mailManaged !== result.mailManaged
+        || state.postsrsdUnavailable !== !postsrsdReady;
+      state.mailManaged = result.mailManaged;
+      state.postsrsdUnavailable = !postsrsdReady;
+      state.srsActive = result.mailManaged && postsrsdRequired(config);
+      if (changed) state.save();
       if (config.mail) gcMailboxes(config.mail);
+      return result.success && postsrsdReady;
     } else if (state.mailManaged) {
       await stopMailUnitsIfRunning();
       state.mailManaged = false;
       state.save();
     }
+    state.srsActive = false;
+    if (!config.mail && state.postsrsdUnavailable) {
+      state.postsrsdUnavailable = false;
+      state.save();
+    }
+    return true;
   } catch (err) {
     log.error(`mail: unit lifecycle sync failed: ${(err as Error).message}`);
+    return false;
   }
 }
 
@@ -97,6 +115,11 @@ async function main(): Promise<void> {
 
   for (let pass = 0; pass < MAX_PASSES; pass++) {
     log.debug(`check-in pass ${pass + 1}/${MAX_PASSES}`);
+    if (state.etag && await postsrsdDown(state.srsActive)) {
+      log.warn('mail: postsrsd is not running; forcing a full re-apply to restart it');
+      state.etag = undefined;
+      state.save();
+    }
     // Remember what this check-in body carries so we can clear it only once the
     // request has actually completed (the manager processes the `volumes` map
     // before computing the ETag, so a 200 or a 304 both mean it was delivered).
@@ -119,10 +142,19 @@ async function main(): Promise<void> {
     if (cfg.services.includes('mail') && result.config.mail) {
       ensureMailProvisioned(cfg);
     }
-    for (const svc of enabledServices(cfg)) {
-      state.lastApply[svc.unit] = await applyService(svc, result.config, cfg);
+    if (cfg.services.includes('mail') && postsrsdRequired(result.config)) {
+      state.postsrsdUnavailable = (await getServiceState('postsrsd')) !== 'active';
+    } else {
+      state.postsrsdUnavailable = false;
     }
-    await syncMailLifecycle(cfg, result.config, state);
+    for (const svc of enabledServices(cfg)) {
+      const options = svc.unit === 'postfix' && state.postsrsdUnavailable ? { disableSrs: true } : undefined;
+      state.lastApply[svc.unit] = await applyService(svc, result.config, cfg, options);
+      if (svc.unit === 'postsrsd' && state.lastApply[svc.unit] === 'failure') {
+        state.postsrsdUnavailable = true;
+      }
+    }
+    const mailLifecycleSucceeded = await syncMailLifecycle(cfg, result.config, state);
 
     // Ensure volume directories exist from the new snapshot; stash results in
     // persistent state so they are reported on the next check-in and survive a
@@ -144,8 +176,9 @@ async function main(): Promise<void> {
     const volumeFailed = volumeResults
       ? Object.values(volumeResults).some((r) => !r.applied)
       : false;
-    if (volumeFailed) {
-      log.warn('one or more volume directories failed to provision; will retry on next check-in');
+    if (!mailLifecycleSucceeded) log.warn('mail unit lifecycle sync failed; will retry on next check-in');
+    if (volumeFailed || !mailLifecycleSucceeded) {
+      if (volumeFailed) log.warn('one or more volume directories failed to provision; will retry on next check-in');
       state.etag = undefined;
     } else {
       state.etag = result.etag;

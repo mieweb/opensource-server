@@ -18,6 +18,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { execFileSync } from 'child_process';
 import {
   chownByName,
@@ -28,12 +29,21 @@ import {
   reloadOrRestartService,
   restartService,
 } from './system';
-import { renderTemplate, type ManagedService } from './apply';
+import { applyService, renderTemplate, type ManagedService } from './apply';
 import { log } from './log';
 import type { AgentConfig } from './config';
 import type { MailConfig, SiteConfig } from './types';
 
-export const MAIL_UNITS = ['opendkim', 'dovecot', 'postfix', 'opensource-mail-helper'];
+// postsrsd rewrites forwarded envelope senders so they pass SPF (Debian 13
+// ships PostSRSd 1.x, tcp tables). It is a required mail binary (see
+// GROUP_BINARIES) and starts before postfix, which queries it.
+const MAIL_UNITS = ['opendkim', 'dovecot', 'postfix', 'opensource-mail-helper'];
+const POSTSRSD_UNIT = 'postsrsd';
+const SRS_FORWARD_PORT = 10001;
+const SRS_REVERSE_PORT = 10002;
+// Per-instance signing secret. Never shipped in an image: anyone holding a
+// shared secret could forge SRS addresses (see ensurePostsrsdSecret).
+const POSTSRSD_SECRET_FILE = process.env.POSTSRSD_SECRET_FILE || '/etc/postsrsd.secret';
 
 // Paths are env-overridable for development stacks; defaults match the
 // packages. Both milter sockets live inside the Postfix chroot so the
@@ -56,6 +66,21 @@ function sh(cmd: string[]): void {
 export function missingMailHelper(): boolean {
   return !fs.existsSync(path.join(HELPER_DIR, 'src', 'index.js'));
 }
+
+/** SRS needs the mail hostname as its domain; without one postsrsd stays off. */
+export function postsrsdRequired(config: SiteConfig): boolean {
+  return Boolean(mailOf(config)?.hostname);
+}
+
+function mailUnits(includePostsrsd: boolean): string[] {
+  return [
+    ...MAIL_UNITS.slice(0, 2),
+    ...(includePostsrsd ? [POSTSRSD_UNIT] : []),
+    ...MAIL_UNITS.slice(2),
+  ];
+}
+
+const ALL_MAIL_UNITS = mailUnits(true);
 
 // --- render context ---------------------------------------------------------
 
@@ -96,9 +121,28 @@ function mailStateDir(agent: AgentConfig): string {
   return path.join(agent.stateDir, 'mail');
 }
 
+/** SRS settings when a mail hostname (the SRS domain — it already resolves
+ * to the mail IP) is configured. */
+function srsContext(mail: MailConfig) {
+  if (!mail.hostname) return null;
+  const domains = new Set([...mail.dkim.map((k) => k.domain), ...mail.receiveDomains, mail.hostname]);
+  return {
+    domain: mail.hostname,
+    excludeDomains: [...domains].sort(),
+    forwardPort: SRS_FORWARD_PORT,
+    reversePort: SRS_REVERSE_PORT,
+    secretFile: POSTSRSD_SECRET_FILE,
+  };
+}
+
 /** Everything the mail templates need, derived from the snapshot + local
  * environment (cert presence, DB passwords from /etc/environment). */
-export function buildMailContext(mail: MailConfig, agent: AgentConfig, env: NodeJS.ProcessEnv = process.env) {
+export function buildMailContext(
+  mail: MailConfig,
+  agent: AgentConfig,
+  env: NodeJS.ProcessEnv = process.env,
+  enableSrs = true,
+) {
   const mysql = mail.db.dialect === 'mysql' || mail.db.dialect === 'mariadb';
   const host = mail.db.host;
   // Postfix map syntax: TCP "host:port", or a unix socket path for local
@@ -106,8 +150,13 @@ export function buildMailContext(mail: MailConfig, agent: AgentConfig, env: Node
   const pfHosts = host
     ? (mail.db.port ? `${host}:${mail.db.port}` : host)
     : (mysql ? 'unix:/var/run/mysqld/mysqld.sock' : 'unix:/var/run/postgresql');
+  const srs = enableSrs ? srsContext(mail) : null;
   return {
     mail,
+    srs,
+    // Inbound domains, plus the SRS domain so bounces to SRS0= addresses
+    // are accepted (smtpd validates them via recipient_canonical_maps).
+    acceptDomains: [...new Set([...mail.receiveDomains, ...(srs ? [srs.domain] : [])])].sort(),
     stateDir: mailStateDir(agent),
     // Milter endpoints as the chrooted smtpd resolves them (queue-dir relative).
     helperMilter: `unix:${path.posix.relative('/var/spool/postfix', path.posix.join(HELPER_SOCKET_DIR, 'milter.sock'))}`,
@@ -155,8 +204,31 @@ export function buildHelperLocalConfig(mail: MailConfig, agent: AgentConfig, env
 // --- managed services --------------------------------------------------------
 
 /** Mail is managed only while this agent holds the claim. */
+// Mail names reach a shell-sourced file (/etc/default/postsrsd), line-based
+// daemon configs (main.cf) and cert paths, so only plain DNS names are used.
+const DNS_NAME = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+
+export function isDnsName(name: unknown): name is string {
+  return typeof name === 'string' && DNS_NAME.test(name);
+}
+
+function validName(name: unknown): boolean {
+  if (isDnsName(name)) return true;
+  log.warn(`mail: ignoring invalid domain name ${JSON.stringify(name)}`);
+  return false;
+}
+
+/** The snapshot's mail section with any name that isn't a DNS name dropped
+ * (an invalid hostname is treated as unset). Every render goes through this. */
 function mailOf(config: SiteConfig): MailConfig | null {
-  return config.mail ?? null;
+  const mail = config.mail;
+  if (!mail) return null;
+  return {
+    ...mail,
+    hostname: mail.hostname && validName(mail.hostname) ? mail.hostname : null,
+    receiveDomains: (mail.receiveDomains ?? []).filter(validName),
+    dkim: (mail.dkim ?? []).filter((key) => validName(key.domain)),
+  };
 }
 
 /** Which state to report for postfix (exported for tests). Debian <= 12 runs
@@ -236,13 +308,28 @@ export const mailServices: ManagedService[] = [
     },
   },
   {
-    unit: 'postfix',
+    unit: 'postsrsd',
     group: 'mail',
-    status: postfixReportedState,
     async render(config, agent) {
       const mail = mailOf(config);
       if (!mail) return null;
       const context = buildMailContext(mail, agent);
+      if (!context.srs) return null;
+      return [{ dest: '/etc/default/postsrsd', content: await renderTemplate('mail/postsrsd.default.ejs', context) }];
+    },
+    // The launcher reads /etc/default/postsrsd only at start.
+    reload() {
+      return restartService('postsrsd');
+    },
+  },
+  {
+    unit: 'postfix',
+    group: 'mail',
+    status: postfixReportedState,
+    async render(config, agent, options) {
+      const mail = mailOf(config);
+      if (!mail) return null;
+      const context = buildMailContext(mail, agent, process.env, !options?.disableSrs);
       const files = [
         { dest: '/etc/postfix/main.cf', content: await renderTemplate('mail/postfix-main.cf.ejs', context) },
         { dest: '/etc/postfix/master.cf', content: await renderTemplate('mail/postfix-master.cf.ejs', context) },
@@ -251,6 +338,8 @@ export const mailServices: ManagedService[] = [
         // Read by the unchrooted proxymap (runs as postfix), not by root.
         { dest: '/etc/postfix/sql/senders.cf', content: await renderTemplate('mail/postfix-sql-senders.cf.ejs', context), mode: 0o640, owner: 'root:postfix' },
         { dest: '/etc/postfix/sql/mailboxes.cf', content: await renderTemplate('mail/postfix-sql-mailboxes.cf.ejs', context), mode: 0o640, owner: 'root:postfix' },
+        { dest: '/etc/postfix/sql/forwards.cf', content: await renderTemplate('mail/postfix-sql-forwards.cf.ejs', context), mode: 0o640, owner: 'root:postfix' },
+        { dest: '/etc/postfix/sql/forward-only.cf', content: await renderTemplate('mail/postfix-sql-forward-only.cf.ejs', context), mode: 0o640, owner: 'root:postfix' },
       ];
       if (mail.relayhost?.username) {
         files.push({
@@ -275,12 +364,13 @@ export const mailServices: ManagedService[] = [
       const mail = mailOf(config);
       if (!mail) return null;
       // The committed config.json ships defaults; the agent only writes the
-      // environment-specific overlay (same split in dev and production).
+      // environment-specific overlay (same split in dev and production). The
+      // daemon runs with Group=postfix and reads it via that group.
       return [{
         dest: path.join(HELPER_DIR, 'config.local.json'),
         content: buildHelperLocalConfig(mail, agent),
         mode: 0o640,
-        owner: 'root:opensource-mail',
+        owner: 'root:postfix',
       }];
     },
     reload() {
@@ -299,8 +389,10 @@ export function ensureMailProvisioned(agent: AgentConfig): void {
   chownByName(VMAIL_DIR, 'vmail:vmail');
   fs.chmodSync(VMAIL_DIR, 0o750);
 
-  // OpenDKIM needs traversal but must not be able to replace the agent's
-  // write targets; private keys are separately owned by opendkim.
+  // Agent-managed DKIM material under $STATE_DIRECTORY/mail. Keep the
+  // directories root-owned so opendkim can read through its postfix group
+  // without being able to plant symlinks for the agent's atomic writes;
+  // private keys are separately owned by opendkim.
   const stateDir = mailStateDir(agent);
   const dkimDir = path.join(stateDir, 'dkim');
   fs.mkdirSync(dkimDir, { recursive: true });
@@ -319,6 +411,28 @@ export function ensureMailProvisioned(agent: AgentConfig): void {
   fs.mkdirSync(OPENDKIM_SOCKET_DIR, { recursive: true });
   chownByName(OPENDKIM_SOCKET_DIR, 'opendkim:postfix');
   fs.chmodSync(OPENDKIM_SOCKET_DIR, 0o2750);
+
+  ensurePostsrsdSecret();
+}
+
+/** Create the PostSRSd secret if missing; an existing one (e.g. from the
+ * Debian postinst on a package install) is kept so SRS addresses already in
+ * flight stay valid. The manager image deletes its build-time copy. */
+export function ensurePostsrsdSecret(file: string = POSTSRSD_SECRET_FILE): void {
+  try {
+    // 'wx' = O_CREAT|O_EXCL: never follows or replaces an existing path.
+    fs.writeFileSync(file, `${crypto.randomBytes(32).toString('base64')}\n`, { mode: 0o600, flag: 'wx' });
+    log.info(`mail: generated PostSRSd secret ${file}`);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+  }
+}
+
+/** True when the last apply ran PostSRSd but it is no longer active. A
+ * cached ETag would otherwise 304 every run and never restart it while
+ * Postfix's SRS lookups fail. */
+export async function postsrsdDown(srsActive: boolean): Promise<boolean> {
+  return srsActive && (await getServiceState(POSTSRSD_UNIT)) !== 'active';
 }
 
 /** Enable+start the mail units while holding the claim; stop+disable them
@@ -326,27 +440,60 @@ export function ensureMailProvisioned(agent: AgentConfig): void {
  * only runs when THIS agent started the units (state.mailManaged) — a
  * host's own unrelated postfix/dovecot must never be touched. Returns the
  * new mailManaged value for the caller to persist. */
-export async function syncMailUnits(config: SiteConfig, mailManaged: boolean): Promise<boolean> {
+export async function syncMailUnits(
+  config: SiteConfig,
+  mailManaged: boolean,
+  agent: AgentConfig,
+): Promise<{ mailManaged: boolean; postsrsdAvailable: boolean; success: boolean }> {
   if (config.mail) {
-    await enableAndStartServices(MAIL_UNITS);
-    return true;
+    const usePostsrsd = postsrsdRequired(config);
+    if (!usePostsrsd) await stopAndDisableServices([POSTSRSD_UNIT]);
+    let postsrsdFailed = false;
+    let postfixCanStart = true;
+    for (const unit of mailUnits(usePostsrsd)) {
+      if (unit === 'postfix' && !postfixCanStart) continue;
+      try {
+        await enableAndStartServices([unit]);
+      } catch (err) {
+        if (unit !== POSTSRSD_UNIT) throw err;
+        postsrsdFailed = true;
+        log.error(`mail: postsrsd failed to start: ${(err as Error).message}`);
+
+        if (usePostsrsd) {
+          const postfix = mailServices.find((service) => service.unit === 'postfix');
+          let srsDisabled = false;
+          try {
+            srsDisabled = !!postfix
+              && await applyService(postfix, config, agent, { disableSrs: true }) === 'success';
+          } catch (applyErr) {
+            log.error(`mail: could not disable Postfix SRS maps: ${(applyErr as Error).message}`);
+          }
+          if (!srsDisabled) {
+            postfixCanStart = false;
+            await stopAndDisableServices(['postfix']);
+            log.error('mail: could not disable Postfix SRS maps; leaving postfix stopped');
+          }
+        }
+      }
+    }
+    return { mailManaged: true, postsrsdAvailable: !postsrsdFailed, success: !postsrsdFailed };
   }
-  if (!mailManaged) return false;
+  if (!mailManaged) return { mailManaged: false, postsrsdAvailable: true, success: true };
   if (config.mailStatus) {
     log.info(`mail: not the mail host (${config.mailStatus}); stopping the units this agent started`);
   }
-  await stopAndDisableServices(MAIL_UNITS);
-  return false;
+  await stopAndDisableServices(ALL_MAIL_UNITS);
+  return { mailManaged: false, postsrsdAvailable: true, success: true };
 }
 
 /** Stop the stack when the `mail` group itself is disabled — again only
  * when this agent started it, and only when something is actually running,
  * so nothing is churned on agents that never ran mail. */
 export async function stopMailUnitsIfRunning(): Promise<void> {
-  const states = await Promise.all(MAIL_UNITS.map((unit) => getServiceState(unit)));
+  const states = await Promise.all(ALL_MAIL_UNITS.map((unit) => getServiceState(unit)));
   if (states.some((state) => state === 'active' || state === 'activating')) {
     log.info('mail: service group disabled but units are running; stopping them');
-    await stopAndDisableServices(MAIL_UNITS);
+    await stopAndDisableServices(ALL_MAIL_UNITS);
   }
 }
 

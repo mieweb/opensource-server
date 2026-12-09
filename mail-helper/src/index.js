@@ -7,8 +7,9 @@
  * submission_milters so the DKIM signature covers the headers added here.
  *
  *  - RCPT: rejects recipients who one-click-unsubscribed from the
- *    authenticated sender (mail_suppressions_v) with a synchronous 5.7.1;
- *    DB outages DEFER (fail closed).
+ *    authenticated sender (mail_suppressions_v) with a synchronous 5.7.1,
+ *    checking every address on the recipient's forwarding chain; DB outages
+ *    DEFER (fail closed).
  *  - End of message: strips client-forged List-Unsubscribe headers and, for
  *    single-recipient submissions, injects RFC 8058 one-click headers with
  *    an encrypted per-recipient token.
@@ -25,6 +26,17 @@ const { Decision, MilterServer, SMFIF } = require('milter');
 const { loadConfig } = require('./config');
 const { Db } = require('./db');
 const { parseAddress, rcptDecision, unsubscribeHeaders, isUnsubscribeHeader } = require('./filter');
+
+/**
+ * Milter reply for a non-continue filter decision. One terminal response:
+ * REPLYCODE carries both the verdict and the text (ctx.replyCode would send
+ * a second response and desynchronize the session). Filter messages start
+ * with their enhanced status code ("5.7.1 ...").
+ */
+function milterReply(decision) {
+  const [enhanced, ...text] = decision.message.split(' ');
+  return Decision.replyCode(decision.action === 'reject' ? '550' : '451', text.join(' '), enhanced);
+}
 
 function main() {
   const config = loadConfig();
@@ -60,14 +72,7 @@ function main() {
     const state = stateOf(ctx);
     const address = parseAddress(to[0]);
     const decision = await rcptDecision(db, state.sender, address);
-    if (decision.action === 'reject') {
-      ctx.replyCode('550', decision.message);
-      return Decision.reject();
-    }
-    if (decision.action === 'tempfail') {
-      ctx.replyCode('451', decision.message);
-      return Decision.tempfail();
-    }
+    if (decision.action !== 'continue') return milterReply(decision);
     state.recipients.push(address);
     return Decision.continue();
   });
@@ -90,7 +95,12 @@ function main() {
           ctx.changeHeader(name, index, ''); // empty value deletes
         }
       }
-      for (const header of await unsubscribeHeaders({ db, unsubscribe: config.unsubscribe }, state.sender, state.recipients)) {
+      // The token targets the final forwarding destination of a single
+      // submitted recipient; Postfix itself expands the forwards.
+      const delivery = state.recipients.length === 1
+        ? (await db.resolveRecipients(state.recipients[0])).delivery
+        : state.recipients;
+      for (const header of await unsubscribeHeaders({ db, unsubscribe: config.unsubscribe }, state.sender, delivery)) {
         ctx.addHeader(header.name, header.value);
       }
     } catch (err) {
@@ -113,6 +123,8 @@ function main() {
     console.log(`mail-helper: milter listening on ${config.socket}`);
   });
 }
+
+module.exports = { milterReply };
 
 if (require.main === module) {
   main().catch((err) => {
