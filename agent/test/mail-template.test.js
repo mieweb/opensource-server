@@ -98,13 +98,6 @@ test('postfix master.cf: TLS-only AUTH submission referencing main.cf policy, no
   // listener, and policy service — no localhost inet plumbing remains.
   assert.doesNotMatch(out, /127\.0\.0\.1:\d+/);
   assert.doesNotMatch(out, /content_filter/);
-  // Submission delivery is bound to the recipients mail-helper checked:
-  // cleanup must not re-expand (mutable) forwards on either submission port,
-  // while inbound smtp keeps normal alias expansion.
-  const service = (name) => new RegExp(`^${name}\\s+inet[\\s\\S]*?(?=^\\S)`, 'm').exec(`${out}\nEND`)[0];
-  assert.match(service('submission'), /-o receive_override_options=no_address_mappings/);
-  assert.match(service('smtps'), /-o receive_override_options=no_address_mappings/);
-  assert.doesNotMatch(service('smtp'), /receive_override_options/);
 });
 
 test('dovecot.conf: SQL auth with the can_send smtp gate, per-domain certs, postfix sockets', async () => {
@@ -295,14 +288,4 @@ test('mail names that are not DNS names never reach rendered configs', async () 
   const opendkim = mailServices.find((service) => service.unit === 'opendkim');
   const dkimFiles = (await opendkim.render({ mail }, agent)) || [];
   assert.doesNotMatch(dkimFiles.map((file) => `${file.dest}\n${file.content}`).join('\n'), /etc\/shadow/);
-});
-
-test('mail-helper overlay carries the SRS reverse endpoint only with a mail hostname', async () => {
-  const { mailServices } = require('../dist/mail.js');
-  const helper = mailServices.find((service) => service.unit === 'opensource-mail-helper');
-  const agent = { stateDir: '/var/lib/opensource-agent', managerUrl: 'https://manager.example.com' };
-  const overlay = async (mail) => JSON.parse((await helper.render({ mail }, agent))[0].content);
-
-  assert.deepStrictEqual((await overlay(context.mail)).srs, { host: '127.0.0.1', port: 10002, domain: 'mail.example.com' });
-  assert.strictEqual((await overlay({ ...context.mail, hostname: null })).srs, null);
 });

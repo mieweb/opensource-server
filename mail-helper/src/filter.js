@@ -19,26 +19,21 @@ function parseAddress(raw) {
 const suppressedMessage = (sender) => `5.7.1 Recipient has unsubscribed from ${sender}`;
 const lookupFailedMessage = (err) => `4.3.0 Suppression lookup unavailable (${err.code ?? 'db error'})`;
 
-const identity = async (address) => address;
-
 /**
  * RCPT decision: reject recipients who unsubscribed from this sender. A DB
  * failure DEFERS (fail closed) — delivering to someone who opted out would
  * break the synchronous suppression guarantee, so Postfix must retry.
- * `reverseSrs` maps a reply to our SRS address back to the original sender
- * (see srs.js) so that address is what gets checked.
  *
  * @returns {Promise<{action: 'continue'|'reject'|'tempfail', message?: string}>}
  */
-async function rcptDecision(db, sender, recipient, reverseSrs = identity) {
+async function rcptDecision(db, sender, recipient) {
   if (!sender) return { action: 'reject', message: '5.7.1 Envelope sender required' };
   if (!recipient) return { action: 'continue' };
   try {
-    const address = await reverseSrs(recipient);
     // Every address the mail passes through, so neither enabling forwarding
     // nor sitting mid-chain sheds an existing opt-out.
-    const { traversed } = await db.resolveRecipients(address);
-    if (await db.isSuppressed(sender, [recipient, address, ...traversed])) {
+    const { traversed } = await db.resolveRecipients(recipient);
+    if (await db.isSuppressed(sender, [recipient, ...traversed])) {
       return { action: 'reject', message: suppressedMessage(sender) };
     }
     return { action: 'continue' };
@@ -48,46 +43,10 @@ async function rcptDecision(db, sender, recipient, reverseSrs = identity) {
 }
 
 /**
- * End-of-message: re-resolve the accepted recipients against the current
- * forwards, re-check suppressions, and return the exact delivery set. The
- * submission services disable Postfix's own alias expansion
- * (receive_override_options=no_address_mappings in master.cf) and the milter
- * replaces the envelope recipients with this set, so a forward changed after
- * RCPT cannot redirect the message to an address that was never checked.
- * SRS replies are reversed first, since Postfix no longer does it here.
- *
- * @returns {Promise<{action: 'continue'|'reject'|'tempfail', message?: string, delivery?: string[]}>}
- */
-async function bindRecipients(db, sender, recipients, reverseSrs = identity) {
-  try {
-    const traversed = new Set(recipients);
-    const delivery = new Set();
-    const looped = [];
-    for (const recipient of recipients) {
-      const resolved = await db.resolveRecipients(await reverseSrs(recipient));
-      for (const address of resolved.traversed) traversed.add(address);
-      for (const address of resolved.delivery) delivery.add(address);
-      if (resolved.delivery.length === 0) looped.push(recipient);
-    }
-    if (await db.isSuppressed(sender, [...traversed])) {
-      return { action: 'reject', message: suppressedMessage(sender) };
-    }
-    // Per recipient: a loop must not be dropped silently just because
-    // another recipient of the same message still resolves.
-    if (looped.length > 0) {
-      return { action: 'reject', message: `5.4.6 Forwarding loop for ${looped.join(', ')}` };
-    }
-    return { action: 'continue', delivery: [...delivery] };
-  } catch (err) {
-    return { action: 'tempfail', message: lookupFailedMessage(err) };
-  }
-}
-
-/**
  * Headers to add at end-of-message. Tokens identify (account, recipient), so
- * headers are only added when the message is delivered to exactly one address
- * (the bound set from bindRecipients) — multi-recipient submissions (rare for
- * app mail) get none.
+ * headers are only added when the message goes to exactly one address: the
+ * caller passes the forwarding-resolved delivery list of a single submitted
+ * recipient. Multi-recipient submissions (rare for app mail) get none.
  *
  * @returns {Promise<{name: string, value: string}[]>} empty when not applicable
  */
@@ -109,4 +68,4 @@ function isUnsubscribeHeader(name) {
   return /^list-unsubscribe(-post)?$/i.test(String(name).trim());
 }
 
-module.exports = { parseAddress, rcptDecision, bindRecipients, unsubscribeHeaders, isUnsubscribeHeader };
+module.exports = { parseAddress, rcptDecision, unsubscribeHeaders, isUnsubscribeHeader };

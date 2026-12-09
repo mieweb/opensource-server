@@ -12,12 +12,7 @@ smtp        inet  n       -       y       -       -       smtpd
 # Submission (STARTTLS on 587, implicit TLS on 465): AUTH only after TLS,
 # sender must match the SASL login, and the pre-queue milters (mail-helper,
 # then OpenDKIM) enforce suppressions at RCPT and sign with the injected
-# List-Unsubscribe headers covered. no_address_mappings: cleanup must not
-# re-expand forwards here — mail-helper rewrites the envelope recipients to
-# the forwarding targets it checked at end of message, so a forward edited
-# mid-transaction cannot redirect mail to an unchecked (suppressed) address.
-# (It also skips canonical maps: SRS never rewrites our own hosted senders,
-# and mail-helper reverses replies to our SRS addresses itself.)
+# List-Unsubscribe headers covered.
 submission  inet  n       -       y       -       -       smtpd
   -o syslog_name=postfix/submission
   -o smtpd_tls_security_level=encrypt
@@ -29,7 +24,6 @@ submission  inet  n       -       y       -       -       smtpd
   -o smtpd_relay_restrictions=$submission_recipient_restrictions
   -o smtpd_recipient_restrictions=$submission_recipient_restrictions
   -o smtpd_milters=$submission_milters
-  -o receive_override_options=no_address_mappings
 smtps       inet  n       -       y       -       -       smtpd
   -o syslog_name=postfix/smtps
   -o smtpd_tls_wrappermode=yes
@@ -40,7 +34,6 @@ smtps       inet  n       -       y       -       -       smtpd
   -o smtpd_relay_restrictions=$submission_recipient_restrictions
   -o smtpd_recipient_restrictions=$submission_recipient_restrictions
   -o smtpd_milters=$submission_milters
-  -o receive_override_options=no_address_mappings
 
 pickup      unix  n       -       y       60      1       pickup
 cleanup     unix  n       -       y       -       0       cleanup

@@ -7,14 +7,12 @@
  * submission_milters so the DKIM signature covers the headers added here.
  *
  *  - RCPT: rejects recipients who one-click-unsubscribed from the
- *    authenticated sender (mail_suppressions_v) with a synchronous 5.7.1;
- *    DB outages DEFER (fail closed).
- *  - End of message: re-resolves forwards, re-checks suppressions and
- *    replaces the envelope recipients with the checked delivery set (the
- *    submission services disable Postfix's own alias expansion), strips
- *    client-forged List-Unsubscribe headers and, for single-recipient
- *    deliveries, injects RFC 8058 one-click headers with an encrypted
- *    per-recipient token.
+ *    authenticated sender (mail_suppressions_v) with a synchronous 5.7.1,
+ *    checking every address on the recipient's forwarding chain; DB outages
+ *    DEFER (fail closed).
+ *  - End of message: strips client-forged List-Unsubscribe headers and, for
+ *    single-recipient submissions, injects RFC 8058 one-click headers with
+ *    an encrypted per-recipient token.
  *
  * Config: ./config.json (committed defaults) + ./config.local.json overlay
  * (written by the agent from the mail-host snapshot; gitignored). A
@@ -27,8 +25,7 @@
 const { Decision, MilterServer, SMFIF } = require('milter');
 const { loadConfig } = require('./config');
 const { Db } = require('./db');
-const { parseAddress, rcptDecision, bindRecipients, unsubscribeHeaders, isUnsubscribeHeader } = require('./filter');
-const { createSrsReverser } = require('./srs');
+const { parseAddress, rcptDecision, unsubscribeHeaders, isUnsubscribeHeader } = require('./filter');
 
 /**
  * Milter reply for a non-continue filter decision. One terminal response:
@@ -44,7 +41,6 @@ function milterReply(decision) {
 function main() {
   const config = loadConfig();
   const db = new Db(config.db);
-  const reverseSrs = createSrsReverser(config.srs);
 
   const server = new MilterServer({
     socketPath: config.socket,
@@ -52,7 +48,7 @@ function main() {
     chmod: 0o660,
     // We never need the body — decisions use only envelope and headers.
     collectBody: false,
-    actions: SMFIF.ADDHDRS | SMFIF.CHGHDRS | SMFIF.ADDRCPT | SMFIF.DELRCPT,
+    actions: SMFIF.ADDHDRS | SMFIF.CHGHDRS,
   });
 
   // Per-transaction state keyed on the milter context.
@@ -75,10 +71,9 @@ function main() {
   server.on('rcpt', async (to, ctx) => {
     const state = stateOf(ctx);
     const address = parseAddress(to[0]);
-    const decision = await rcptDecision(db, state.sender, address, reverseSrs);
+    const decision = await rcptDecision(db, state.sender, address);
     if (decision.action !== 'continue') return milterReply(decision);
-    // Keep the raw RCPT argument: deleteRecipient must match it.
-    state.recipients.push({ address, raw: to[0] });
+    state.recipients.push(address);
     return Decision.continue();
   });
 
@@ -95,39 +90,27 @@ function main() {
   server.on('bodyEnd', async (_body, ctx) => {
     const state = stateOf(ctx);
     try {
-      // Fail closed: delivery must be bound to addresses that passed the check.
-      const bound = await bindRecipients(db, state.sender, state.recipients.map((r) => r.address), reverseSrs);
-      if (bound.action !== 'continue') return milterReply(bound);
-      const delivery = new Set(bound.delivery);
-      const submitted = new Set(state.recipients.map((r) => r.address));
-      for (const recipient of state.recipients) {
-        if (!delivery.has(recipient.address)) ctx.deleteRecipient(recipient.raw);
-      }
-      for (const address of delivery) {
-        // The milter library has no ADDRCPT_PAR, so forwarding targets get
-        // Postfix's default DSN handling (failure notices) rather than the
-        // client's NOTIFY/ORCPT; directly addressed recipients keep theirs.
-        if (!submitted.has(address)) ctx.addRecipient(`<${address}>`);
-      }
-
-      try {
-        for (const [name, count] of Object.entries(state.forged)) {
-          for (let index = count; index >= 1; index--) {
-            ctx.changeHeader(name, index, ''); // empty value deletes
-          }
+      for (const [name, count] of Object.entries(state.forged)) {
+        for (let index = count; index >= 1; index--) {
+          ctx.changeHeader(name, index, ''); // empty value deletes
         }
-        for (const header of await unsubscribeHeaders({ db, unsubscribe: config.unsubscribe }, state.sender, bound.delivery)) {
-          ctx.addHeader(header.name, header.value);
-        }
-      } catch (err) {
-        // Header injection is best-effort; suppression enforcement and
-        // recipient binding already happened. Never block delivery here.
-        console.error(`mail-helper: header injection failed: ${err.message}`);
       }
-      return Decision.accept();
+      // The token targets the final forwarding destination of a single
+      // submitted recipient; Postfix itself expands the forwards.
+      const delivery = state.recipients.length === 1
+        ? (await db.resolveRecipients(state.recipients[0])).delivery
+        : state.recipients;
+      for (const header of await unsubscribeHeaders({ db, unsubscribe: config.unsubscribe }, state.sender, delivery)) {
+        ctx.addHeader(header.name, header.value);
+      }
+    } catch (err) {
+      // Header injection is best-effort; suppression enforcement already
+      // happened at RCPT. Never block delivery here.
+      console.error(`mail-helper: header injection failed: ${err.message}`);
     } finally {
       transactions.delete(ctx);
     }
+    return Decision.accept();
   });
 
   server.on('abort', (ctx) => transactions.delete(ctx));

@@ -9,16 +9,14 @@ const test = require('node:test');
 const assert = require('node:assert');
 const crypto = require('crypto');
 
-const { parseAddress, rcptDecision, bindRecipients, unsubscribeHeaders, isUnsubscribeHeader } = require('../src/filter');
+const { parseAddress, rcptDecision, unsubscribeHeaders, isUnsubscribeHeader } = require('../src/filter');
 const { verifyUnsubscribeToken } = require('../src/unsubscribe-token');
 
 const key = { kid: 'a1b2c3d4', secret: crypto.randomBytes(32).toString('base64'), active: true };
 const unsubscribe = { baseUrl: 'https://manager.example.com', keys: [key] };
 
-// Mutable so tests can change a forward between RCPT and end of message.
 // A source listed among its own destinations keeps a copy (as in mail_forwards_v).
-let forwards;
-const baseForwards = () => ({
+const forwards = {
   'alias@example.com': ['forward@example.com'],
   'forward@example.com': ['optedout@example.net'],
   'branch@example.com': ['safe@example.net', 'optedout@example.net'],
@@ -27,10 +25,8 @@ const baseForwards = () => ({
   'chain-a@example.com': ['chain-b@example.com'],
   'chain-b@example.com': ['safe@example.net'],
   'keeper@example.com': ['keeper@example.com', 'safe@example.net'],
-  'loop-a@example.com': ['loop-b@example.com'],
-  'loop-b@example.com': ['loop-a@example.com'],
-});
-test.beforeEach(() => { forwards = baseForwards(); });
+  'solo@example.com': ['dest@example.net'],
+};
 
 const SUPPRESSED = new Set(['optedout@example.net', 'optedout-alias@example.com', 'chain-b@example.com']);
 
@@ -96,63 +92,6 @@ test('rcptDecision checks intermediate forward-only aliases (A -> B -> C, B opte
   assert.match(hit.message, /^5\.7\.1 /);
 });
 
-test('bindRecipients returns the checked delivery set, keeping copies', async () => {
-  const bound = await bindRecipients(db, 'app@example.com', ['keeper@example.com', 'someone@example.net']);
-  assert.equal(bound.action, 'continue');
-  assert.deepEqual(bound.delivery.sort(), ['keeper@example.com', 'safe@example.net', 'someone@example.net']);
-});
-
-test('bindRecipients catches a forward repointed to a suppressed address after RCPT', async () => {
-  assert.equal((await rcptDecision(db, 'app@example.com', 'chain-b-free@example.com')).action, 'continue');
-  forwards['chain-b-free@example.com'] = ['optedout@example.net']; // edited before DATA ends
-  const bound = await bindRecipients(db, 'app@example.com', ['chain-b-free@example.com']);
-  assert.equal(bound.action, 'reject');
-  assert.match(bound.message, /^5\.7\.1 /);
-});
-
-test('bindRecipients rejects a forwarding loop with no delivery address', async () => {
-  const bound = await bindRecipients(db, 'app@example.com', ['loop-a@example.com']);
-  assert.equal(bound.action, 'reject');
-  assert.match(bound.message, /^5\.4\.6 /);
-});
-
-test('bindRecipients rejects a looped recipient even when another one resolves', async () => {
-  const bound = await bindRecipients(db, 'app@example.com', ['loop-a@example.com', 'someone@example.net']);
-  assert.equal(bound.action, 'reject');
-  assert.match(bound.message, /^5\.4\.6 Forwarding loop for loop-a@example\.com$/);
-});
-
-test('bindRecipients DEFERS on DB failure (fail closed)', async () => {
-  const broken = { async resolveRecipients() { throw Object.assign(new Error('down'), { code: 'ECONNRESET' }); } };
-  const bound = await bindRecipients(broken, 'app@example.com', ['x@y.z']);
-  assert.equal(bound.action, 'tempfail');
-  assert.match(bound.message, /^4\.3\.0 /);
-});
-
-// Replies to our SRS Return-Path: Postfix no longer reverses them on submission.
-const reverseSrs = async (address) => ({
-  'srs0=h=tt=example.net=optedout@mail.example.com': 'optedout@example.net',
-  'srs0=h=tt=example.net=sender@mail.example.com': 'sender@example.net',
-}[address] ?? address);
-
-test('SRS replies are suppression-checked as the original sender address', async () => {
-  const hit = await rcptDecision(db, 'app@example.com', 'srs0=h=tt=example.net=optedout@mail.example.com', reverseSrs);
-  assert.equal(hit.action, 'reject');
-  const bound = await bindRecipients(db, 'app@example.com', ['srs0=h=tt=example.net=optedout@mail.example.com'], reverseSrs);
-  assert.equal(bound.action, 'reject');
-});
-
-test('SRS replies are delivered to the reversed address', async () => {
-  const bound = await bindRecipients(db, 'app@example.com', ['srs0=h=tt=example.net=sender@mail.example.com'], reverseSrs);
-  assert.deepEqual(bound, { action: 'continue', delivery: ['sender@example.net'] });
-});
-
-test('an SRS lookup failure DEFERS (fail closed)', async () => {
-  const down = async () => { throw Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }); };
-  assert.equal((await rcptDecision(db, 'app@example.com', 'x@y.z', down)).action, 'tempfail');
-  assert.equal((await bindRecipients(db, 'app@example.com', ['x@y.z'], down)).action, 'tempfail');
-});
-
 test('rcptDecision rejects a null envelope sender', async () => {
   const decision = await rcptDecision(db, '', 'optedout@example.net');
   assert.equal(decision.action, 'reject');
@@ -173,16 +112,15 @@ test('unsubscribeHeaders adds tokenized headers for one opted-in recipient', asy
   assert.equal(headers[1].value, 'List-Unsubscribe=One-Click');
 });
 
-test('unsubscribeHeaders token targets the bound forwarding destination', async () => {
-  forwards['solo@example.com'] = ['dest@example.net'];
-  const { delivery } = await bindRecipients(db, 'app@example.com', ['solo@example.com']);
+test('unsubscribeHeaders token targets the final forwarding destination', async () => {
+  const { delivery } = await db.resolveRecipients('solo@example.com');
   const headers = await unsubscribeHeaders({ db, unsubscribe }, 'app@example.com', delivery);
   const token = /\/u\/([A-Za-z0-9_-]+)>/.exec(headers[0].value)[1];
   assert.equal(verifyUnsubscribeToken(token, [key]).recipient, 'dest@example.net');
 });
 
 test('unsubscribeHeaders are omitted when forwards resolve to multiple recipients', async () => {
-  const { delivery } = await bindRecipients(db, 'app@example.com', ['keeper@example.com']);
+  const { delivery } = await db.resolveRecipients('keeper@example.com');
   const headers = await unsubscribeHeaders({ db, unsubscribe }, 'app@example.com', delivery);
   assert.deepEqual(headers, []);
 });
