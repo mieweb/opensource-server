@@ -28,9 +28,13 @@ The Manager record ID can differ from the Proxmox VMID in `DeployResult`.
 mieweb exec --site 1 --container 12 -- node --version
 ```
 
-Exec uses the same Manager login or `MIEWEB_OS_TOKEN` as deploy. It works
-with SSH unpublished. If the connection drops before the result arrives,
-check the guest before retrying a command that changes state.
+Exec uses the same Manager login or `MIEWEB_OS_TOKEN` as deploy. On a Manager
+with caller-scoped exec, the guest must have `sudo`, `setsid`, `timeout`, and a non-root
+Linux account with the caller's exact Manager username. Guest and Manager UIDs
+may differ. This applies to admins as well as owners. Use
+`id -un` and `id -u` to check the guest identity. Exec works with SSH
+unpublished. If the connection drops before the result arrives, check the
+guest before retrying a command that changes state.
 
 `login` prints a short verification code and a Manager URL. Open the URL on
 any device, including a phone while the CLI runs on a server over SSH. Check

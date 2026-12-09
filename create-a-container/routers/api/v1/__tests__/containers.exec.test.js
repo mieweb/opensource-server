@@ -10,8 +10,10 @@ jest.mock('../../../../utils/guest-exec', () => ({
 const { executeGuest, EXEC_LEASE_SECONDS } = require('../../../../utils/guest-exec');
 
 describe('POST container exec', () => {
-  let app, site, otherSite, node, box, otherBox, owner, ownerKey, adminKey, viewerKey, audit;
+  let app, site, otherSite, node, box, otherBox, owner, ownerKey, admin, adminKey, viewerKey, audit;
   const argv = ['node', '--version'];
+  // The guest's NSS directory assigns its own numeric IDs independently of Manager.
+  const guestUid = 12001;
   const result = {
     stdout: Buffer.from([0, 255, 10]).toString('base64'),
     stderr: Buffer.from('guest diagnostic').toString('base64'),
@@ -21,7 +23,7 @@ describe('POST container exec', () => {
   beforeAll(async () => {
     await resetDb();
     app = buildApp();
-    const admin = await createUser({ admin: true });
+    admin = await createUser({ admin: true });
     owner = await createUser();
     const viewer = await createUser();
     ({ plainKey: ownerKey } = await createApiKey(owner));
@@ -45,7 +47,7 @@ describe('POST container exec', () => {
   beforeEach(async () => {
     await Container.update({ execLeaseUntil: null }, { where: {} });
     executeGuest.mockReset();
-    executeGuest.mockResolvedValue(result);
+    executeGuest.mockResolvedValue({ ...result, guestUid });
     audit = jest.spyOn(console, 'info').mockImplementation(() => {});
   });
   afterEach(() => audit.mockRestore());
@@ -65,6 +67,7 @@ describe('POST container exec', () => {
     expect(executeGuest).toHaveBeenCalledTimes(1);
     expect(executeGuest).toHaveBeenCalledWith({
       node: expect.objectContaining({ id: node.id, name: node.name }), vmid: 701, hostname: box.hostname, argv: args,
+      guestUser: owner.uid,
       leaseUntil: expect.any(Date),
     });
     const { leaseUntil } = executeGuest.mock.calls[0][0];
@@ -72,6 +75,7 @@ describe('POST container exec', () => {
     const log = audit.mock.calls[0][0];
     expect(JSON.parse(log)).toMatchObject({
       event: 'container.exec', callerUidNumber: owner.uidNumber, siteId: site.id, containerId: box.id,
+      requestedGuestUser: owner.uid, guestUid,
       startedAt: expect.any(String), durationMs: expect.any(Number), outcome: 'exited', exitCode: 0,
     });
     for (const secret of ['secret=', result.stdout, result.stderr, ownerKey]) expect(log).not.toContain(secret);
@@ -79,10 +83,14 @@ describe('POST container exec', () => {
 
   test('an authorized admin receives a nonzero exit and truncation as an ordinary result', async () => {
     const failed = { ...result, exitCode: 23, stderrTruncated: true };
-    executeGuest.mockResolvedValue(failed);
+    executeGuest.mockResolvedValue({ ...failed, guestUid: 12002 });
     const res = await post({ argv }, { key: adminKey });
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual(failed);
+    expect(executeGuest.mock.calls[0][0].guestUser).toBe(admin.uid);
+    expect(JSON.parse(audit.mock.calls[0][0])).toMatchObject({
+      callerUidNumber: admin.uidNumber, requestedGuestUser: admin.uid, guestUid: 12002,
+    });
   });
 
   test('denies anonymous callers, read-only collaborators, other owners and cross-site requests', async () => {
@@ -99,6 +107,7 @@ describe('POST container exec', () => {
       {}, { argv: [] }, { argv: [''] }, { argv: 'ls' }, { argv: ['ls', 1] },
       { argv: ['ls', 'x\0y'] }, { argv: ['ls', '\ud800'] }, { argv: Array(129).fill('x') },
       { argv: ['x'.repeat(16384)] }, { argv, vmid: 702 }, { argv, user: 'root' },
+      { argv, guestUser: { name: admin.uid, uid: admin.uidNumber } },
     ]) {
       expect((await post(body)).status).toBe(400);
     }
@@ -120,7 +129,7 @@ describe('POST container exec', () => {
 
   test('runs one command per guest at a time, across Manager processes', async () => {
     let finish;
-    executeGuest.mockImplementation(() => new Promise((resolve) => { finish = () => resolve(result); }));
+    executeGuest.mockImplementation(() => new Promise((resolve) => { finish = () => resolve({ ...result, guestUid }); }));
     // supertest sends a request only once it is awaited or then()'d.
     const first = post({ argv }).then((res) => res);
     await new Promise((resolve) => { const wait = () => (finish ? resolve() : setTimeout(wait, 5)); wait(); });
@@ -153,7 +162,7 @@ describe('POST container exec', () => {
 
   test.each([
     ['exec_restart_required', 409], ['guest_not_running', 409],
-    ['guest_identity_mismatch', 409], ['exec_unavailable', 501],
+    ['guest_identity_mismatch', 409], ['guest_user_unavailable', 409], ['exec_unavailable', 501],
     ['exec_timeout', 504], ['exec_outcome_unknown', 502], ['ECONNRESET', 502],
   ])('maps backend failure %s without logging or returning raw diagnostics', async (code, status) => {
     executeGuest.mockRejectedValue(Object.assign(new Error('private diagnostic'), { code }));
@@ -163,7 +172,9 @@ describe('POST container exec', () => {
     expect(res.body.error.code).toBe(expectedCode);
     expect(res.text).not.toContain('private diagnostic');
     expect(audit.mock.calls[0][0]).not.toContain('private diagnostic');
-    expect(JSON.parse(audit.mock.calls[0][0]).outcome).toBe(expectedCode);
+    const log = JSON.parse(audit.mock.calls[0][0]);
+    expect(log).toMatchObject({ outcome: expectedCode, requestedGuestUser: owner.uid });
+    expect(log).not.toHaveProperty('guestUid');
     expect(executeGuest).toHaveBeenCalledTimes(1);
   });
 });
