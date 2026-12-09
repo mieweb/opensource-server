@@ -1,0 +1,113 @@
+'use strict';
+
+/**
+ * Scope TCP/UDP external port uniqueness to a site.
+ *
+ * Each site runs its own proxy on its own external IP, so the same external
+ * port can be used once per site. Ports were previously unique across all
+ * sites, which made new sites allocate high ports.
+ *
+ * siteId is denormalized onto TransportServices (from Service -> Container) so
+ * the unique index can be (siteId, protocol, externalPort) and port allocation
+ * can filter on it without joins. Same pattern as
+ * 20260218000001-container-site-scoped-constraints.js.
+ *
+ * Runs in a transaction so a failure part-way leaves nothing applied and the
+ * Manager can retry on its next start.
+ */
+
+/** @type {import('sequelize-cli').Migration} */
+module.exports = {
+  async up(queryInterface, Sequelize) {
+    const q = (id) => queryInterface.quoteIdentifier(id);
+
+    await queryInterface.sequelize.transaction(async (transaction) => {
+      // 1. Add siteId (nullable until backfilled).
+      await queryInterface.addColumn(
+        'TransportServices',
+        'siteId',
+        {
+          type: Sequelize.INTEGER,
+          allowNull: true,
+          references: { model: 'Sites', key: 'id' },
+          onUpdate: 'CASCADE',
+          onDelete: 'RESTRICT',
+        },
+        { transaction },
+      );
+
+      // 2. Backfill from the owning container. A correlated subquery works on
+      //    both Postgres and SQLite (UPDATE ... FROM ... JOIN is Postgres-only).
+      await queryInterface.sequelize.query(
+        `
+        UPDATE ${q('TransportServices')}
+        SET ${q('siteId')} = (
+          SELECT c.${q('siteId')}
+          FROM ${q('Services')} s
+          JOIN ${q('Containers')} c ON c.${q('id')} = s.${q('containerId')}
+          WHERE s.${q('id')} = ${q('TransportServices')}.${q('serviceId')}
+        )
+        `,
+        { transaction },
+      );
+
+      // 3. Drop the global (protocol, externalPort) unique index.
+      await queryInterface.removeIndex('TransportServices', 'transport_services_unique_protocol_port', {
+        transaction,
+      });
+
+      // 4. Make siteId NOT NULL. On SQLite this rebuilds the table, which
+      //    relies on patches/sequelize+6.37.8.patch to keep serviceId's
+      //    ON DELETE CASCADE. Don't pass `references` here: on Postgres,
+      //    changeColumn would add a second foreign key (sequelize#17962).
+      await queryInterface.changeColumn(
+        'TransportServices',
+        'siteId',
+        { type: Sequelize.INTEGER, allowNull: false },
+        { transaction },
+      );
+
+      // 5. Add the site-scoped unique index.
+      await queryInterface.addIndex('TransportServices', ['siteId', 'protocol', 'externalPort'], {
+        unique: true,
+        name: 'transport_services_unique_site_protocol_port',
+        transaction,
+      });
+    });
+  },
+
+  async down(queryInterface) {
+    const q = (id) => queryInterface.quoteIdentifier(id);
+
+    await queryInterface.sequelize.transaction(async (transaction) => {
+      // The global index can't be restored once two sites share a port. Check
+      // first so the rollback fails before changing anything.
+      const [dupes] = await queryInterface.sequelize.query(
+        `
+        SELECT ${q('protocol')}, ${q('externalPort')}, COUNT(*) AS n
+        FROM ${q('TransportServices')}
+        GROUP BY ${q('protocol')}, ${q('externalPort')}
+        HAVING COUNT(*) > 1
+        `,
+        { transaction },
+      );
+      if (dupes.length > 0) {
+        const list = dupes.map((d) => `${d.protocol}/${d.externalPort}`).join(', ');
+        throw new Error(
+          `Cannot restore the global (protocol, externalPort) unique index: ports are shared across sites (${list}). ` +
+            'Reassign those services to unique ports before rolling back.',
+        );
+      }
+
+      await queryInterface.removeIndex('TransportServices', 'transport_services_unique_site_protocol_port', {
+        transaction,
+      });
+      await queryInterface.removeColumn('TransportServices', 'siteId', { transaction });
+      await queryInterface.addIndex('TransportServices', ['protocol', 'externalPort'], {
+        unique: true,
+        name: 'transport_services_unique_protocol_port',
+        transaction,
+      });
+    });
+  },
+};
