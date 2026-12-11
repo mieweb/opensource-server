@@ -10,7 +10,10 @@ set -eu
 v=${1:+=$1}
 export DEBIAN_FRONTEND=noninteractive
 
-apt-get update
-apt-get install -y --only-upgrade -o Dpkg::Options::=--force-confold \
+# Wait up to 5 minutes for a running apt/dpkg (e.g. unattended-upgrades)
+# instead of failing; apt-get's default is to fail immediately.
+apt-get -o DPkg::Lock::Timeout=300 update
+apt-get -o DPkg::Lock::Timeout=300 install -y --only-upgrade \
+    -o Dpkg::Options::=--force-confold \
     "opensource-server$v" "opensource-agent$v" "opensource-docs$v" \
     "opensource-mcp$v" "opensource-mail-helper$v"
