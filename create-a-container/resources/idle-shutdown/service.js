@@ -44,7 +44,7 @@ function evaluateIdle({ container, idleTimeHours, now }) {
 }
 
 function groupByOwner(entries) {
-  const byOwner = {};
+  const byOwner = Object.create(null);
   for (const entry of entries) {
     (byOwner[entry.username] ||= []).push(entry);
   }
