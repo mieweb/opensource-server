@@ -131,7 +131,7 @@ async function enqueueSweep({ dryRun = false } = {}) {
   if (active) return { enqueued: false, job: active };
   const job = await repo.createJob({
     command: dryRun ? `${SWEEP_COMMAND} --dry-run` : SWEEP_COMMAND,
-    createdBy: STOPPED_BY,
+    createdBy: null,
     status: 'pending',
   });
   return { enqueued: true, job };
