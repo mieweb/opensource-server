@@ -94,7 +94,7 @@ router.use('/apikeys', require('../../../resources/apikeys/router'));
 router.use('/mail-accounts', require('../../../resources/mailaccounts/router'));
 router.use('/settings', require('./settings'));
 router.use('/jobs', require('./jobs'));
-router.use('/resource-requests', require('./resource-requests'));
+router.use('/resource-requests', require('../../../resources/resource-requests/router'));
 router.use('/notifications', require('../../../resources/notifications/router'));
 router.use('/services', require('../../../resources/services/router'));
 
