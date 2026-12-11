@@ -131,7 +131,10 @@ export function ResourcesSection({
       qc.invalidateQueries({ queryKey: keys.effectiveResources(siteId, hostname, currentUser) });
       qc.invalidateQueries({ queryKey: keys.resourceRequestCount() });
     },
-    onError: (err: ApiError) => toast.error(err.message),
+    onError: (err: ApiError) => {
+      const detail = Object.values(err.fields || {}).join('; ');
+      toast.error(detail ? `${err.message} — ${detail}` : err.message);
+    },
   });
 
   const resources = effective || RESOURCE_DEFAULTS;
