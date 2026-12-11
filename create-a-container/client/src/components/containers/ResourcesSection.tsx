@@ -177,8 +177,8 @@ export function ResourcesSection({
         </p>
         <p className="text-xs text-muted-foreground">
           Idle shutdown stops the container after that long without traffic through the proxy
-          (SSH and direct connections don&apos;t count). Shortening it applies immediately; longer
-          or Never requires admin approval.
+          (SSH and direct connections don&apos;t count). Values from 1 to {RESOURCE_DEFAULTS.idleTime} hours
+          are auto-approved; higher values or Never require review unless you are an admin.
         </p>
         {!isOwner && (
           <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
