@@ -43,6 +43,7 @@ build: deps
 dev: build
 
 test: deps
+	shellcheck contrib/opensource-upgrade contrib/postinstall.sh
 	npm test
 
 install: build
@@ -55,6 +56,7 @@ install: build
 	$(INSTALL) -d $(DESTDIR)$(PREFIX)/error-pages
 	$(INSTALL_DATA) $(ERROR_PAGES)/* $(DESTDIR)$(PREFIX)/error-pages/
 	$(INSTALL) -d -m 0755 $(DESTDIR)/var/cache/nginx/auth_cache
+	$(INSTALL) -D -m 0755 contrib/opensource-upgrade $(DESTDIR)/usr/sbin/opensource-upgrade
 
 PACKAGER ?= deb
 package:

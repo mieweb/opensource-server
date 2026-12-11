@@ -15,6 +15,11 @@ name: Release Packages
 # The same release also publishes @mieweb/os-cloud-provider to npmjs (job
 # `publish-npm`), versioned from the release tag (v2026.10.2 -> 2026.10.2).
 # Full releases get the `latest` dist-tag, prereleases `next`.
+#
+# Full (non-prerelease) releases then deploy to manager.os.mieweb.org (job
+# `deploy`): a self-hosted runner on the Manager runs `opensource-upgrade` for
+# the release's version once the packages are uploaded. See the Deployment
+# section of docs/developers/release-pipeline.md for the runner setup.
 
 on:
   release:
@@ -72,6 +77,30 @@ jobs:
             dist/dist/Packages.gz \
             --repo "${{ github.repository }}" \
             --clobber
+
+  # Upgrade manager.os.mieweb.org to this release. Runs on the self-hosted
+  # runner on the Manager, whose only root access is a sudoers entry for
+  # /usr/sbin/opensource-upgrade (shipped by opensource-agent). No checkout and
+  # no token permissions: nothing from the repo runs on the runner. Prereleases
+  # are skipped because the Manager's apt source tracks releases/latest.
+  deploy:
+    needs: build-and-release
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: [self-hosted, manager.os.mieweb.org]
+    environment:
+      name: os.mieweb.org
+      url: https://manager.os.mieweb.org
+    concurrency:
+      group: deploy-os.mieweb.org
+      cancel-in-progress: false
+    permissions: {}
+    timeout-minutes: 30
+    steps:
+      - name: Upgrade manager.os.mieweb.org
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        # v2026.12.2 -> 2026.12.2, the deb version of an exact release tag.
+        run: sudo -n /usr/sbin/opensource-upgrade "${TAG#v}"
 
   publish-npm:
     if: github.event_name == 'release'

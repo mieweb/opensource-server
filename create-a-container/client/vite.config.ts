@@ -6,15 +6,17 @@ import path from 'node:path';
 
 const EXPRESS_TARGET = process.env.VITE_API_TARGET || 'http://localhost:3000';
 
-// Baked-in app version for the footer: the packaging build sets package.json's
-// version from the release tag (create-a-container/Makefile `build`); dev
-// builds keep 0.0.0, which the UI renders as a development build.
+// Baked-in app version for the footer: the packaging build passes APP_VERSION
+// from the release tag (create-a-container/Makefile `build`) rather than
+// editing the tracked package.json, which would make the package version
+// `+dirty`. Dev builds keep 0.0.0, which the UI renders as a development build.
 const pkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf8'));
+const appVersion = process.env.APP_VERSION || pkg.version || '0.0.0';
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   define: {
-    __APP_VERSION__: JSON.stringify(pkg.version || '0.0.0'),
+    __APP_VERSION__: JSON.stringify(appVersion),
   },
   resolve: {
     alias: {
