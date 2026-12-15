@@ -386,6 +386,9 @@ export interface MailAccount {
   forwards: string[];
   /** With forwards set, also deliver to this mailbox. */
   forwardKeepCopy: boolean;
+  /** Max recipients per rolling hour / 24 hours; null = unlimited. */
+  sendLimitHourly: number | null;
+  sendLimitDaily: number | null;
   lastRotatedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -487,13 +490,18 @@ export interface AppSettings {
 
 export type ResourceType = 'memory' | 'swap' | 'cpus' | 'rootfs' | 'idleTime';
 
+/** Email account request types (mailAccountId set instead of site/hostname). */
+export type MailResourceType = 'mail_hourly' | 'mail_daily' | 'mail_unsubscribe';
+export type RequestType = ResourceType | MailResourceType;
+
 export interface ResourceRequest {
   id: number;
-  siteId: number;
-  hostname: string;
+  siteId: number | null;
+  hostname: string | null;
+  mailAccountId: string | null;
   username: string;
   requestedBy?: never;
-  resourceType: ResourceType;
+  resourceType: RequestType;
   value: number;
   status: 'pending' | 'approved' | 'denied';
   comment: string | null;
@@ -503,6 +511,7 @@ export interface ResourceRequest {
   createdAt: string;
   updatedAt: string;
   site?: { id: number; name: string };
+  mailAccount?: { id: string; localPart: string; domain: { name: string } | null };
 }
 
 export interface EffectiveResources {

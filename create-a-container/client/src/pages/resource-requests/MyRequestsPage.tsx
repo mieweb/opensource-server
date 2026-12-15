@@ -14,8 +14,8 @@ import {
 import { ClipboardList } from 'lucide-react';
 import { keys, queries } from '@/lib/queries';
 import { FormPageHeader } from '@/components/FormPageHeader';
-import { RESOURCE_DEFAULTS, RESOURCE_LABELS, formatResourceValue } from '@/lib/resources';
-import type { ResourceType } from '@/lib/types';
+import { REQUEST_DEFAULTS, REQUEST_LABELS, formatResourceValue, requestTarget } from '@/lib/resources';
+import type { ResourceRequest } from '@/lib/types';
 
 function statusBadgeVariant(status: string) {
   if (status === 'approved') return 'success' as const;
@@ -45,7 +45,7 @@ export function MyRequestsPage() {
       <FormPageHeader
         icon={<ClipboardList className="size-6" />}
         title="My Resource Requests"
-        subtitle="Track the status of your submitted resource requests."
+        subtitle="Track the status of your submitted resource and email account requests."
       />
 
       <Tabs defaultValue="pending">
@@ -97,23 +97,11 @@ export function MyRequestsPage() {
   );
 }
 
-interface Request {
-  id: number;
-  hostname: string;
-  resourceType: ResourceType;
-  value: number;
-  status: string;
-  comment: string | null;
-  adminComment: string | null;
-  reviewedBy: string | null;
-  createdAt: string;
-}
-
 function RequestTable({
   requests,
   showReview,
 }: {
-  requests: Request[];
+  requests: ResourceRequest[];
   showReview: boolean;
 }) {
   return (
@@ -132,7 +120,7 @@ function RequestTable({
           >
             <thead>
               <tr className="border-b border-border bg-muted/20">
-                <th className="w-40 px-5 py-3.5 text-left font-medium">Container</th>
+                <th className="w-40 px-5 py-3.5 text-left font-medium">Target</th>
                 <th className="w-32 px-5 py-3.5 text-left font-medium">Resource</th>
                 <th className="w-36 px-5 py-3.5 text-left font-medium">Amount</th>
                 <th className="w-48 px-5 py-3.5 text-left font-medium">Your Comment</th>
@@ -147,13 +135,13 @@ function RequestTable({
             </thead>
             <tbody>
               {requests.map((req) => {
-                const prevValue = RESOURCE_DEFAULTS[req.resourceType] ?? 0;
+                const prevValue = REQUEST_DEFAULTS[req.resourceType] ?? 0;
                 return (
                   <tr key={req.id} className="border-b border-border last:border-0">
-                    <td className="px-5 py-4 font-mono text-xs">{req.hostname}</td>
+                    <td className="px-5 py-4 font-mono text-xs">{requestTarget(req)}</td>
                     <td className="px-5 py-4">
                       <Badge variant="outline" className="whitespace-nowrap">
-                        {RESOURCE_LABELS[req.resourceType] || req.resourceType}
+                        {REQUEST_LABELS[req.resourceType] || req.resourceType}
                       </Badge>
                     </td>
                     <td className="px-5 py-4 font-mono text-xs whitespace-nowrap">

@@ -42,6 +42,8 @@ Owners change a container's resources from its **Resources** card; admins review
 
 Approving a reconfigure-job type requires a provisioned container. `idleTime` can be approved before the container exists. Idle time counts only traffic through the proxy, so SSH-only or direct-IP containers look idle; request `idleTime = 0` for those.
 
+The same page reviews email account requests (send limits, turning unsubscribe headers off) — see [Email Service](../email.md#send-limits).
+
 API: `/api/v1/resource-requests` (see the OpenAPI spec at `/api/v1/openapi.json`).
 
 ## Volumes
