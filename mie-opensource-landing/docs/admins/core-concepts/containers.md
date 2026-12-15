@@ -28,6 +28,22 @@ Admins can hand a container to another active user from the container's edit pag
 
 The new owner's sharing grant, if any, is removed. The previous owner loses access unless the new owner shares it back. API (admin only): `PUT /api/v1/sites/{siteId}/containers/{id}` with `{ "username": "<new owner>" }`.
 
+## Resource Requests
+
+Owners change a container's resources from its **Resources** card; admins review pending requests under **Resource Requests**. Admin requests are always auto-approved.
+
+| Type | Unit | Default | Auto-approved for non-admins | Applied by |
+|------|------|---------|------------------------------|------------|
+| `memory` | MB | 8192 | ≤ default | Reconfigure job |
+| `swap` | MB | 0 | ≤ default | Reconfigure job |
+| `cpus` | count | 4 | ≤ default | Reconfigure job |
+| `rootfs` | GB | 50 | ≤ default | Reconfigure job |
+| `idleTime` | hours | 72 | 1–72 (`0` = never and > 72 need review) | [Idle shutdown](../../developers/idle-shutdown.md) |
+
+Approving a reconfigure-job type requires a provisioned container. `idleTime` can be approved before the container exists. Idle time counts only traffic through the proxy, so SSH-only or direct-IP containers look idle; request `idleTime = 0` for those.
+
+API: `/api/v1/resource-requests` (see the OpenAPI spec at `/api/v1/openapi.json`).
+
 ## Volumes
 
 Containers can attach persistent **[volumes](volumes.md)** — bind-mount

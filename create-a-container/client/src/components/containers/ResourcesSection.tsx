@@ -15,6 +15,7 @@ import { Save } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { keys, queries } from '@/lib/queries';
 import { useSession } from '@/lib/auth';
+import { RESOURCE_DEFAULTS, formatIdleTime } from '@/lib/resources';
 import type { EffectiveResources, ResourceRequest } from '@/lib/types';
 import { ResourceValueInput } from './ResourceValueInput';
 
@@ -44,9 +45,21 @@ const RESOURCE_OPTIONS = [
     min: 5,
     presets: [5, 10, 20, 50, 100, 200, 500],
   },
+  {
+    key: 'idleTime',
+    label: 'Idle shutdown',
+    unit: 'hours',
+    step: 1,
+    min: 0,
+    presets: [0, 1, 4, 8, 24, 72, 168, 336, 720],
+  },
 ] as const;
 
-const DEFAULTS: EffectiveResources = { memory: 8192, swap: 0, cpus: 4, rootfs: 50 };
+/** Display value for a resource row; idleTime reads as "Never" / "3 days". */
+function formatResource(key: keyof EffectiveResources, value: number, unit: string): string {
+  if (key === 'idleTime') return formatIdleTime(value);
+  return unit ? `${value} ${unit}` : `${value}`;
+}
 
 interface ResourcesSectionProps {
   siteId: string;
@@ -118,10 +131,13 @@ export function ResourcesSection({
       qc.invalidateQueries({ queryKey: keys.effectiveResources(siteId, hostname, currentUser) });
       qc.invalidateQueries({ queryKey: keys.resourceRequestCount() });
     },
-    onError: (err: ApiError) => toast.error(err.message),
+    onError: (err: ApiError) => {
+      const detail = Object.values(err.fields || {}).join('; ');
+      toast.error(detail ? `${err.message} — ${detail}` : err.message);
+    },
   });
 
-  const resources = effective || DEFAULTS;
+  const resources = effective || RESOURCE_DEFAULTS;
 
   if (!hostname) {
     return (
@@ -162,6 +178,11 @@ export function ResourcesSection({
         <p className="text-xs text-muted-foreground">
           Resource allocations for this container. Changes above the default require admin approval.
         </p>
+        <p className="text-xs text-muted-foreground">
+          Idle shutdown stops the container after that long without traffic through the proxy
+          (SSH and direct connections don&apos;t count). Values from 1 to {RESOURCE_DEFAULTS.idleTime} hours
+          are auto-approved; higher values or Never require review unless you are an admin.
+        </p>
         {!isOwner && (
           <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
             Only owners can make resource requests on their containers.
@@ -174,9 +195,9 @@ export function ResourcesSection({
         )}
         <div className="grid gap-3">
           {RESOURCE_OPTIONS.map((opt) => {
-            const currentValue = resources[opt.key as keyof EffectiveResources];
+            const currentValue = resources[opt.key];
             const isEditing = editingResource === opt.key;
-            const isDefault = currentValue === DEFAULTS[opt.key as keyof EffectiveResources];
+            const isDefault = currentValue === RESOURCE_DEFAULTS[opt.key];
 
             return (
               <div
@@ -194,8 +215,7 @@ export function ResourcesSection({
                   </div>
                   {!isEditing && (
                     <span className="text-sm text-muted-foreground">
-                      {currentValue}
-                      {opt.unit ? ` ${opt.unit}` : ''}
+                      {formatResource(opt.key, currentValue, opt.unit)}
                     </span>
                   )}
                 </div>
@@ -209,6 +229,7 @@ export function ResourcesSection({
                       presets={opt.presets}
                       value={editValue}
                       onChange={setEditValue}
+                      formatValue={opt.key === 'idleTime' ? formatIdleTime : undefined}
                     />
                     <Input
                       placeholder="Reason (optional)"
