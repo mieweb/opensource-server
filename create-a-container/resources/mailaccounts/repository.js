@@ -1,4 +1,6 @@
-const { MailAccount, MailForward, MailSuppression, ExternalDomain, User, Setting } = require('../../models');
+const {
+  MailAccount, MailForward, MailSuppression, ExternalDomain, User, Setting, ResourceRequest,
+} = require('../../models');
 
 // Always loaded with the owning user, domain (incl. mail gates) and forwards
 // so the serializer can compose the address, send/receive state and
@@ -119,6 +121,28 @@ async function destroySuppression(suppression) {
   return suppression.destroy();
 }
 
+/** Insert mail-account ResourceRequests and, atomically with them, write the
+ *  auto-approved values (`appliedFields`, possibly empty) to the account. */
+async function createAccountRequests(account, requests, appliedFields) {
+  return MailAccount.sequelize.transaction(async (transaction) => {
+    const rows = [];
+    for (const request of requests) {
+      rows.push(await ResourceRequest.create({ ...request, mailAccountId: account.id }, { transaction }));
+    }
+    if (Object.keys(appliedFields).length > 0) {
+      await MailAccount.update(appliedFields, { where: { id: account.id }, transaction });
+    }
+    return rows;
+  });
+}
+
+/** Write one approved field. False when the account is gone (soft-deleted
+ *  rows are excluded — paranoid model). */
+async function setAccountField(mailAccountId, field, value) {
+  const [count] = await MailAccount.update({ [field]: value }, { where: { id: mailAccountId } });
+  return count > 0;
+}
+
 // Owner lookup by session uid (manifesto: cross-resource access moves behind
 // the users service once resources/users/ exists).
 async function findUserByUid(uid) {
@@ -142,6 +166,8 @@ module.exports = {
   findSuppressions,
   findSuppression,
   destroySuppression,
+  createAccountRequests,
+  setAccountField,
   findUserByUid,
   getSetting,
 };

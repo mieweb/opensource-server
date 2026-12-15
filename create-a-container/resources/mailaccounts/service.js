@@ -10,12 +10,41 @@ const repo = require('./repository');
 const { ApiError } = require('../../middlewares/api');
 const {
   DEFAULT_QUOTA_MB,
+  DEFAULT_SEND_LIMITS,
   generateMailPassword,
   hashMailPassword,
   isReservedLocalPart,
 } = require('../../utils/mail-account');
 
 const MB = 1024 * 1024;
+
+/** A send limit loosens when it rises or becomes unlimited (null). */
+const limitLoosens = (current, next) => (next === null ? current !== null : current !== null && next > current);
+
+/**
+ * Account settings an owner may only loosen through an admin-reviewed
+ * ResourceRequest (admins set them directly); tightening applies at once.
+ * The request stores the value as an integer (`toValue`/`fromValue`).
+ */
+const REQUESTABLE_FIELDS = {
+  sendLimitHourly: { resourceType: 'mail_hourly', loosens: limitLoosens },
+  sendLimitDaily: { resourceType: 'mail_daily', loosens: limitLoosens },
+  unsubscribeHeaders: {
+    resourceType: 'mail_unsubscribe',
+    loosens: (current, next) => current && !next,
+    toValue: (on) => (on ? 1 : 0),
+    fromValue: (value) => value === 1,
+  },
+};
+const fieldForResourceType = (resourceType) =>
+  Object.keys(REQUESTABLE_FIELDS).find((field) => REQUESTABLE_FIELDS[field].resourceType === resourceType);
+
+/** Non-admins get the baseline; admin-created accounts start unlimited. */
+function initialSendLimits(isAdmin) {
+  return isAdmin
+    ? { sendLimitHourly: null, sendLimitDaily: null }
+    : { sendLimitHourly: DEFAULT_SEND_LIMITS.hourly, sendLimitDaily: DEFAULT_SEND_LIMITS.daily };
+}
 
 async function requireUser(session) {
   const user = await repo.findUserByUid(session.uid);
@@ -99,6 +128,7 @@ async function createAccount(session, { externalDomainId, localPart, description
     description: description || null,
     passwordHash: await hashMailPassword(password),
     quotaBytes: (quotaMb ?? defaultQuotaMb) * MB,
+    ...initialSendLimits(session.isAdmin),
   };
   const account = existing
     ? await repo.restore(existing, {
@@ -127,8 +157,16 @@ async function updateAccount(session, id, body) {
   const user = await requireUser(session);
   const account = await loadAccountFor(session, id, user);
 
-  if ((body.quotaMb !== undefined || body.username !== undefined) && !session.isAdmin) {
+  const adminOnly = ['quotaMb', 'username'];
+  if (!session.isAdmin && adminOnly.some((key) => body[key] !== undefined)) {
     throw new ApiError(403, 'admin_required', 'Only admins can change quota or transfer ownership');
+  }
+  if (!session.isAdmin) {
+    const loosened = Object.keys(REQUESTABLE_FIELDS).find((field) =>
+      body[field] !== undefined && REQUESTABLE_FIELDS[field].loosens(account[field], body[field]));
+    if (loosened) {
+      throw new ApiError(403, 'approval_required', `Changing ${loosened} this way needs admin approval — submit a request`);
+    }
   }
 
   const fields = {};
@@ -137,6 +175,8 @@ async function updateAccount(session, id, body) {
   if (body.unsubscribeHeaders !== undefined) fields.unsubscribeHeaders = body.unsubscribeHeaders;
   if (body.forwardKeepCopy !== undefined) fields.forwardKeepCopy = body.forwardKeepCopy;
   if (body.quotaMb !== undefined) fields.quotaBytes = body.quotaMb * MB;
+  if (body.sendLimitHourly !== undefined) fields.sendLimitHourly = body.sendLimitHourly;
+  if (body.sendLimitDaily !== undefined) fields.sendLimitDaily = body.sendLimitDaily;
   let forwards = body.forwards !== undefined ? normalizeForwards(account, body.forwards) : undefined;
   if (body.username !== undefined) {
     const target = await repo.findUserByUid(body.username);
@@ -193,6 +233,46 @@ async function removeSuppression(session, id, suppressionId) {
   await repo.destroySuppression(suppression);
 }
 
+/**
+ * File a ResourceRequest per requestable field given (owner or admin), using
+ * the PATCH field names. Auto-approved and applied immediately for admins or
+ * when the change tightens the setting; otherwise pending until an admin
+ * approves it on the Resource Requests page (see applyAccountRequest).
+ */
+async function requestChanges(session, id, { comment, ...changes }) {
+  const user = await requireUser(session);
+  const account = await loadAccountFor(session, id, user);
+  const now = new Date();
+  const requests = [];
+  const appliedFields = {};
+  for (const [field, { resourceType, loosens, toValue = (v) => v }] of Object.entries(REQUESTABLE_FIELDS)) {
+    const next = changes[field];
+    if (next === undefined) continue;
+    const autoApprove = session.isAdmin || !loosens(account[field], next);
+    if (autoApprove) appliedFields[field] = next;
+    requests.push({
+      username: user.uid,
+      resourceType,
+      value: toValue(next),
+      comment: comment || null,
+      status: autoApprove ? 'approved' : 'pending',
+      reviewedBy: autoApprove ? (session.isAdmin ? user.uid : 'system') : null,
+      reviewedAt: autoApprove ? now : null,
+    });
+  }
+  return repo.createAccountRequests(account, requests, appliedFields);
+}
+
+/** Apply an approved mail-account ResourceRequest to its account. */
+async function applyAccountRequest(request) {
+  const field = fieldForResourceType(request.resourceType);
+  if (!field) throw new ApiError(422, 'invalid_request', 'Not an email account request');
+  const { fromValue = (v) => v } = REQUESTABLE_FIELDS[field];
+  if (!(await repo.setAccountField(request.mailAccountId, field, fromValue(request.value)))) {
+    throw new ApiError(422, 'mail_account_not_found', 'The email account no longer exists: cannot apply the request.');
+  }
+}
+
 module.exports = {
   listAccounts,
   getAccount,
@@ -203,4 +283,6 @@ module.exports = {
   deleteAccount,
   listSuppressions,
   removeSuppression,
+  requestChanges,
+  applyAccountRequest,
 };
