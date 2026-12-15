@@ -382,6 +382,10 @@ export interface MailAccount {
   enabled: boolean;
   quotaMb: number;
   unsubscribeHeaders: boolean;
+  /** Addresses that receive a copy of inbound mail (max 5, sorted). */
+  forwards: string[];
+  /** With forwards set, also deliver to this mailbox. */
+  forwardKeepCopy: boolean;
   lastRotatedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -481,7 +485,7 @@ export interface AppSettings {
   mailMessageSizeLimitMb: string;
 }
 
-export type ResourceType = 'memory' | 'swap' | 'cpus' | 'rootfs';
+export type ResourceType = 'memory' | 'swap' | 'cpus' | 'rootfs' | 'idleTime';
 
 export interface ResourceRequest {
   id: number;
@@ -506,4 +510,6 @@ export interface EffectiveResources {
   swap: number;
   cpus: number;
   rootfs: number;
+  /** Hours without proxied access before an idle stop; 0 = never. */
+  idleTime: number;
 }

@@ -10,6 +10,9 @@ const router = express.Router();
 
 router.use(apiAuth, apiAdmin);
 
+// Same rule the agent enforces before rendering mail configs (agent/src/mail.ts).
+const DNS_NAME = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+
 const KEYS = [
   // TODO(#67): fold smtp_url/smtp_noreply_address into the mail system —
   // the manager's own outbound mail should go through the hosted mail stack
@@ -99,6 +102,13 @@ router.put(
       mailSpfInclude !== undefined ? (mailSpfInclude || '').trim() : (stored.mail_spf_include || '');
     if (effectiveRelayhost && !effectiveSpfInclude) {
       return fail(res, 422, 'validation_failed', 'mailSpfInclude is required when a relayhost is set');
+    }
+    // The agent writes it into shell-sourced and line-based mail configs.
+    const hostname = (mailHostname || '').trim();
+    if (hostname && !DNS_NAME.test(hostname)) {
+      return fail(res, 422, 'validation_failed', 'mailHostname must be a DNS hostname (letters, digits, hyphens and dots)', {
+        mailHostname: 'Must be a DNS hostname',
+      });
     }
 
     const envVars = [];

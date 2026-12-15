@@ -85,8 +85,9 @@ async function createAccount(session, { externalDomainId, localPart, description
   // Recreating it restores the same row (same id) — delete + recreate cannot
   // bypass the admin-only suppression-removal rule.
   const existing = await repo.findByAddress(externalDomainId, localPart, { includeDeleted: true });
+  const addressTaken = () => new ApiError(409, 'address_taken', 'That address already exists');
   if (existing && (!existing.deletedAt || (!session.isAdmin && existing.uidNumber !== user.uidNumber))) {
-    throw new ApiError(409, 'address_taken', 'That address already exists');
+    throw addressTaken();
   }
 
   const defaultQuotaMb = parseInt(await repo.getSetting('mail_default_quota_mb'), 10) || DEFAULT_QUOTA_MB;
@@ -100,9 +101,26 @@ async function createAccount(session, { externalDomainId, localPart, description
     quotaBytes: (quotaMb ?? defaultQuotaMb) * MB,
   };
   const account = existing
-    ? await repo.restore(existing, { ...fields, enabled: true, unsubscribeHeaders: true, lastRotatedAt: null })
+    ? await repo.restore(existing, {
+      ...fields, enabled: true, unsubscribeHeaders: true, forwardKeepCopy: true, lastRotatedAt: null,
+    }, {
+      // Re-checked under the row lock: a stale request must not take over an
+      // address that was restored/transferred after the check above.
+      expectedOwnerUidNumber: session.isAdmin ? undefined : user.uidNumber,
+    })
     : await repo.create(fields);
+  if (!account) throw addressTaken();
   return { account, password, connection: await connectionInfo(account) };
+}
+
+/** Dedupe a forwarding set; forwarding to the account itself is what
+ * forwardKeepCopy is for. */
+function normalizeForwards(account, forwards) {
+  const self = `${account.localPart}@${account.domain.name}`.toLowerCase();
+  if (forwards.includes(self)) {
+    throw new ApiError(422, 'forward_to_self', 'An account cannot forward to itself — use "keep a copy" instead');
+  }
+  return [...new Set(forwards)];
 }
 
 async function updateAccount(session, id, body) {
@@ -117,14 +135,22 @@ async function updateAccount(session, id, body) {
   if (body.description !== undefined) fields.description = body.description;
   if (body.enabled !== undefined) fields.enabled = body.enabled;
   if (body.unsubscribeHeaders !== undefined) fields.unsubscribeHeaders = body.unsubscribeHeaders;
+  if (body.forwardKeepCopy !== undefined) fields.forwardKeepCopy = body.forwardKeepCopy;
   if (body.quotaMb !== undefined) fields.quotaBytes = body.quotaMb * MB;
+  let forwards = body.forwards !== undefined ? normalizeForwards(account, body.forwards) : undefined;
   if (body.username !== undefined) {
     const target = await repo.findUserByUid(body.username);
     if (!target) throw new ApiError(404, 'user_not_found', 'Target user not found');
     if (target.status !== 'active') throw new ApiError(422, 'user_inactive', 'Target user is not active');
     fields.uidNumber = target.uidNumber;
+    // The previous owner's forwards must not keep receiving the new owner's mail.
+    forwards = forwards ?? [];
   }
-  return repo.update(account, fields);
+  const updated = await repo.update(account, fields, forwards, {
+    expectedOwnerUidNumber: session.isAdmin ? undefined : user.uidNumber,
+  });
+  if (!updated) throw new ApiError(404, 'not_found', 'Mail account not found');
+  return updated;
 }
 
 /** Returns { account, password, connection } — fresh password shown exactly once. */
@@ -135,7 +161,10 @@ async function rotatePassword(session, id) {
   const updated = await repo.update(account, {
     passwordHash: await hashMailPassword(password),
     lastRotatedAt: new Date(),
+  }, undefined, {
+    expectedOwnerUidNumber: session.isAdmin ? undefined : user.uidNumber,
   });
+  if (!updated) throw new ApiError(404, 'not_found', 'Mail account not found');
   return { account: updated, password, connection: await connectionInfo(updated) };
 }
 

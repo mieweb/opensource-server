@@ -135,3 +135,44 @@ Trusted: yes
 EOF
 apt update && apt install opensource-server
 ```
+
+## Deployment
+
+A full (non-prerelease) release also deploys to `manager.os.mieweb.org` (job `deploy` in `release.yml`). After `build-and-release` uploads the packages, a self-hosted runner on the Manager runs [`opensource-upgrade`](../admins/installation.md#updating) with the release's version. The packages' postinst scripts restart the services, and pending migrations run when they start.
+
+```mermaid
+flowchart LR
+  A[Release published] --> B[build-and-release<br/>build + upload debs]
+  B -->|not a prerelease| C[deploy<br/>runner on manager.os.mieweb.org]
+  C --> D[sudo opensource-upgrade X.Y.Z]
+```
+
+The job runs in the `os.mieweb.org` GitHub environment, checks out no code, and gets no token permissions. The only thing the runner can run as root is `/usr/sbin/opensource-upgrade`, which is root-owned and installed by `opensource-agent`.
+
+### GitHub settings
+
+- **Environment** `os.mieweb.org`: deployment tag rule `v*` and no required reviewers. Release tags must start with `v` to deploy.
+- **Fork pull requests:** Settings → Actions → General → require approval for all external contributors, so fork PRs can't run jobs on the self-hosted runner.
+
+### Runner setup
+
+On the Manager container, with the packages already at the current release:
+
+```bash
+useradd --system --create-home github-runner
+echo 'github-runner ALL=(root) NOPASSWD: /usr/sbin/opensource-upgrade' >/etc/sudoers.d/opensource-upgrade
+chmod 0440 /etc/sudoers.d/opensource-upgrade
+```
+
+As `github-runner`, download the runner from Settings → Actions → Runners → New self-hosted runner, then register it:
+
+```bash
+./config.sh --url https://github.com/mieweb/opensource-server --token <TOKEN> \
+    --name manager.os.mieweb.org --labels manager.os.mieweb.org --unattended
+```
+
+As root, in the runner's directory, install and start the service:
+
+```bash
+./svc.sh install github-runner && ./svc.sh start
+```

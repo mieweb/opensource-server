@@ -43,8 +43,9 @@ deps:
 build: deps
 	# Bake the release version into the client bundle (vite define, see
 	# client/vite.config.ts) — the deployed app has no git checkout to ask.
-	npm --prefix client pkg set version="$$(../package-version node)"
-	npm --prefix client run build
+	# Passed via the environment, not written to the tracked package.json, so
+	# the tree stays clean and the package version doesn't end in +dirty.
+	APP_VERSION="$$(../package-version node)" npm --prefix client run build
 
 # Run the Manager locally against SQLite, with a dummy (mock) hypervisor so
 # containers can be "created" without Proxmox. No .env is needed — the server's
