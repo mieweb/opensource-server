@@ -99,7 +99,12 @@ function wrapperScript(nonce, argv, { timeLimitSeconds = TIME_LIMIT_SECONDS } = 
     // The time limit runs in the background and the command in the
     // foreground: shells start background jobs with SIGINT and SIGQUIT
     // ignored, and anything the command left running would inherit that.
-    `( sleep ${timeLimitSeconds}; : >"$d/t"; kill -s KILL "$(cat "$d/p")" ) </dev/null >/dev/null 2>&1 &`,
+    // TERM comes first because the guest user can signal a `sudo` it started
+    // but not the root command under it: sudo relays TERM to that command,
+    // while a KILL would end sudo alone and leave the elevated command
+    // running. KILL follows a second later unless the command has exited and
+    // the watchdog has been cancelled.
+    `( sleep ${timeLimitSeconds}; : >"$d/t"; p=$(cat "$d/p"); kill -s TERM "$p"; sleep 1; kill -s KILL "$p" ) </dev/null >/dev/null 2>&1 &`,
     'w=$!',
     `sh -c 'echo $$ >"$1/p"; shift; exec "$@"' sh "$d" ${argv.map(quoteArg).join(' ')} </dev/null >"$d/o" 2>"$d/e"`,
     'rc=$?',

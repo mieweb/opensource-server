@@ -119,14 +119,21 @@ describe('wrapperScript', () => {
     expect(ignored & 0b110n).toBe(0n); // bit 1 = SIGINT, bit 2 = SIGQUIT
   });
 
-  test('kills a command that outlives the time limit', async () => {
+  test('stops a command that outlives the time limit with TERM', async () => {
     const started = Date.now();
     const out = await runSh(wrapperScript(NONCE, ['sh', '-c', 'printf partial; exec sleep 30'], { timeLimitSeconds: 1 }));
     const { timedOut, result } = parseResult(out, NONCE);
     expect(Date.now() - started).toBeLessThan(10_000);
     expect(timedOut).toBe(true);
-    expect(result.exitCode).toBe(137);
+    expect(result.exitCode).toBe(143);
     expect(decode(result.stdout).toString()).toBe('partial');
+  });
+
+  test('kills a command that ignores TERM a second later', async () => {
+    const out = await runSh(wrapperScript(NONCE, ['sh', '-c', "trap '' TERM; while :; do sleep 1; done"], { timeLimitSeconds: 1 }));
+    const { timedOut, result } = parseResult(out, NONCE);
+    expect(timedOut).toBe(true);
+    expect(result.exitCode).toBe(137);
   });
 
   test('reports a missing executable as exit 127', async () => {
@@ -176,7 +183,7 @@ describe('guestUserScript with sudo', () => {
     const out = await runSh(guestUserScript(NONCE, 'nobody', ['sh', '-c', script], { timeLimitSeconds: 1 }));
     const { timedOut, result } = parseResult(out, NONCE);
     expect(timedOut).toBe(true);
-    expect(result.exitCode).toBe(137);
+    expect(result.exitCode).toBe(143);
     const pid = Number(decode(result.stdout).toString().trim());
     expect(pid).toBeGreaterThan(1);
     expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));

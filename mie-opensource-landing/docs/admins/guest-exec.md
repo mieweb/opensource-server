@@ -38,7 +38,7 @@ Proxmox applies a `cmode` change to a running container only after it restarts. 
 | Item | Behavior |
 | --- | --- |
 | User | The caller's matching guest account, in `/`, with stdin from `/dev/null` and no controlling terminal |
-| Time limit | 30 seconds, after which the command is killed (`exec_timeout`) |
+| Time limit | 30 seconds, after which the command receives SIGTERM, then SIGKILL one second later if it is still running (`exec_timeout`). A command elevated with `sudo` gets the SIGTERM through `sudo`. |
 | Output | First 64 KiB of stdout and stderr each, reported separately with truncation flags |
 | Exit status | Returned as-is. A nonzero exit is still HTTP 200. Killed by a signal: 128 + signal number. |
 | Arguments | At most 128 arguments and 16 KiB in total, no NUL bytes |
