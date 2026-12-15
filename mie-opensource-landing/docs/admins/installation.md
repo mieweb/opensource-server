@@ -343,3 +343,13 @@ Further reading: [External Domains](core-concepts/external-domains.md).
 
 !!! warning
     After this configuration propagates to the load balancer, you'll no longer be able to access the manager on any other hostname. The bare domain `example.org` will show the documentation and the manager will only be accessible on `manager.example.org`.
+
+## Updating
+
+On the Manager container, upgrade the installed packages to the latest release:
+
+```bash
+opensource-upgrade
+```
+
+Pass a version (e.g. `opensource-upgrade 2026.12.2`) to install exactly that release. `apt update && apt upgrade` also works. Upgrading restarts the services, and pending database migrations run when they start.
