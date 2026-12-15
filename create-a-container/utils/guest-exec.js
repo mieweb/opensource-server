@@ -7,6 +7,16 @@
 // runs the command, collecting stdout and stderr in files,
 // and prints the result hex-encoded between markers that contain a
 // per-request nonce. See docs/admins/guest-exec.md.
+//
+// Every script typed into the guest (bootstrapLine, guestUserScript,
+// wrapperScript) must run on any guest image: dash, bash, BusyBox ash, with
+// GNU coreutils, util-linux or BusyBox applets. Use only POSIX `sh` syntax and
+// POSIX utilities with POSIX options. The two exceptions are `sudo` (POSIX has
+// no switch-user utility) and plain `setsid` with no options (every
+// implementation accepts that form). Don't add GNU or util-linux options such
+// as `setsid --wait` or `timeout -k`: a guest without them fails in ways the
+// output parser can't tell apart from a refused credential switch. Time limits
+// are background `sleep; kill` watchdogs instead of `timeout`.
 const crypto = require('node:crypto');
 
 const TIME_LIMIT_SECONDS = 30;
@@ -115,7 +125,22 @@ function wrapperScript(nonce, argv, { timeLimitSeconds = TIME_LIMIT_SECONDS } = 
  * The root shell reads this entire brace group before doing anything. Only a
  * fixed identity check is passed to sudo. The requested argv and the capture
  * script travel on a pipe to the switched shell, outside sudo's command log.
- * setsid keeps the guest process away from the controlling root console.
+ *
+ * setsid keeps the guest process away from the controlling root console. With
+ * job control off (`set +m`) every pipeline member stays in the root shell's
+ * process group without leading it, so setsid creates the new session in
+ * place instead of forking, then execs sudo. The pid recorded just before is
+ * therefore sudo's pid, which is also the new session's process group, and the
+ * pipeline waits for sudo itself, including its PAM teardown.
+ *
+ * The session watchdog bounds sudo/PAM/NSS setup and teardown as well as the
+ * wrapper's own timer. It runs in the root shell's process group, as does the
+ * `cat` relay, so the wrapper's final `kill -s HUP 0` (which reaches sudo's
+ * group) can't stop either of them. When it fires it signals the whole guest
+ * process group, including commands elevated with sudo. Once that group is
+ * gone nothing holds the pipe open, so `cat` sees EOF and the pipeline ends.
+ * dash's kill needs the `--` before a negative pid; BusyBox's prints a warning
+ * about it but still signals the group.
  */
 function guestUserScript(nonce, guestUser, argv, options) {
   // sudo also accepts #uid selectors. The Manager session identifies a name.
@@ -129,17 +154,24 @@ function guestUserScript(nonce, guestUser, argv, options) {
     `printf '\\nMIEWEB-USER-${nonce} %s\\n' "$uid"`,
     'exec /bin/sh -s',
   ].join('\n');
+  // Root-only scratch directory for sudo's pid.
+  const dir = `/tmp/.mieweb-root-${nonce}`;
   return [
     '{',
     'kill -s KILL "$MIEWEB_T" 2>/dev/null; unset MIEWEB_T',
     'set +m',
-    `trap "printf '\\nMIEWEB-SESSION-END-${nonce}\\n'" 0`,
+    `trap "rm -rf ${dir}; printf '\\nMIEWEB-SESSION-END-${nonce}\\n'" 0`,
     `cd / || ${unavailable}`,
-    `for tool in sudo setsid timeout id cat; do command -v "$tool" >/dev/null || ${unavailable}; done`,
+    `for tool in sudo setsid id cat; do command -v "$tool" >/dev/null || ${unavailable}; done`,
+    `mkdir -m 700 ${dir} || ${unavailable}`,
+    `( sleep ${SESSION_LIMIT_SECONDS}; s=$(cat ${dir}/s) && [ -n "$s" ] `
+      + '&& { kill -s TERM -- "-$s"; sleep 1; kill -s KILL -- "-$s"; } ) </dev/null >/dev/null 2>&1 &',
+    'w=$!',
     `printf '%s' ${quoteArg(wrapperScript(nonce, argv, options))} |`,
-    `  setsid --wait timeout -k 1 ${SESSION_LIMIT_SECONDS} sudo -n -H -u ${quoteArg(guestUser)} -- /bin/sh -c ${quoteArg(verifyUser)} sh ${quoteArg(guestUser)} 2>/dev/null |`,
+    `  sh -c 'echo $$ >"$1"; shift; exec setsid "$@"' sh ${dir}/s sudo -n -H -u ${quoteArg(guestUser)} -- /bin/sh -c ${quoteArg(verifyUser)} sh ${quoteArg(guestUser)} 2>/dev/null |`,
     // Only the root-side relay holds the console FD, even during sudo setup.
-    `  timeout -k 1 ${SESSION_LIMIT_SECONDS + 2} cat`,
+    '  cat',
+    'kill -s KILL "$w" 2>/dev/null',
     'exit',
     '}',
     '',

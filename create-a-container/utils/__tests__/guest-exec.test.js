@@ -268,12 +268,13 @@ case "$1" in
 esac
 `);
     if (process.platform === 'darwin') {
+      // macOS has no setsid(1). Guests may only rely on the option-less form.
       addTool('setsid', `#!${process.execPath}
 const { spawnSync } = require('node:child_process');
-const [cmd, ...args] = process.argv.slice(3); // skip --wait
+const [cmd, ...args] = process.argv.slice(2);
+if (cmd.startsWith('-')) process.exit(1);
 process.exit(spawnSync(cmd, args, { detached: true, stdio: 'inherit' }).status ?? 1);
 `);
-      addTool('timeout', '#!/bin/sh\nshift 3\nexec "$@"\n');
     }
   });
   afterAll(() => fs.rmSync(guestTools, { recursive: true, force: true }));
