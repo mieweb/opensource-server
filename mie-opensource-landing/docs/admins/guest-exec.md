@@ -5,10 +5,10 @@
 ```sh
 mieweb login
 mieweb exec --site 1 --container 42 -- id -un
-mieweb exec --site 1 --container 42 -- id -u
+mieweb exec --site 1 --container 42 -- sudo -n apt-get update
 ```
 
-`--container` is the Manager container ID, not the Proxmox VMID. Each word after `--` is passed as one argument, without shell interpretation. Call `sh -c` explicitly for shell syntax.
+`--container` is the Manager container ID, not the Proxmox VMID. Each word after `--` is passed as one argument, without shell interpretation. Call `sh -c` explicitly for shell syntax. Commands run as your guest account, not root, so root work such as installing packages needs an explicit `sudo -n`.
 
 ## Requirements
 
