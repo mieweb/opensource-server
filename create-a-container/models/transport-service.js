@@ -5,13 +5,20 @@ module.exports = (sequelize, DataTypes) => {
   class TransportService extends Model {
     static associate(models) {
       TransportService.belongsTo(models.Service, { foreignKey: 'serviceId', as: 'service' });
+      TransportService.belongsTo(models.Site, { foreignKey: 'siteId', as: 'site' });
     }
 
-    // Find the next available external port for the given protocol in the specified range
-    static async nextAvailablePortInRange(protocol, minPort, maxPort, transaction = null) {
+    // Find the next available external port for the given protocol in the specified range,
+    // scoped to a specific site. Each site has its own proxy and external IP, so the same
+    // port may be in use on different sites.
+    static async nextAvailablePortInRange(protocol, minPort, maxPort, siteId, transaction = null) {
+      if (!Number.isInteger(siteId)) {
+        throw new TypeError(`nextAvailablePortInRange requires an integer siteId (got ${siteId})`);
+      }
       const queryOptions = {
         where: {
           protocol: protocol,
+          siteId: siteId,
           externalPort: {
             [sequelize.Sequelize.Op.between]: [minPort, maxPort]
           }
@@ -19,7 +26,7 @@ module.exports = (sequelize, DataTypes) => {
         attributes: ['externalPort'],
         order: [['externalPort', 'ASC']]
       };
-      
+
       if (transaction) {
         queryOptions.transaction = transaction;
         queryOptions.lock = sequelize.Sequelize.Transaction.LOCK.UPDATE;
@@ -50,6 +57,17 @@ module.exports = (sequelize, DataTypes) => {
       },
       onDelete: 'CASCADE'
     },
+    // Denormalized from Service -> Container so ports can be unique per site.
+    siteId: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      references: {
+        model: 'Sites',
+        key: 'id'
+      },
+      onUpdate: 'CASCADE',
+      onDelete: 'RESTRICT'
+    },
     protocol: {
       type: DataTypes.ENUM('tcp', 'udp'),
       allowNull: false,
@@ -75,9 +93,9 @@ module.exports = (sequelize, DataTypes) => {
     modelName: 'TransportService',
     indexes: [
       {
-        name: 'transport_services_unique_protocol_port',
+        name: 'transport_services_unique_site_protocol_port',
         unique: true,
-        fields: ['protocol', 'externalPort']
+        fields: ['siteId', 'protocol', 'externalPort']
       }
     ]
   });

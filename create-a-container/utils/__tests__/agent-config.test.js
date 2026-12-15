@@ -36,7 +36,7 @@ describe('buildAgentConfig service ids', () => {
     });
 
     streamSvc = await Service.create({ containerId: container.id, type: 'transport', internalPort: 22 });
-    await TransportService.create({ serviceId: streamSvc.id, protocol: 'tcp', externalPort: 30022 });
+    await TransportService.create({ serviceId: streamSvc.id, siteId: site.id, protocol: 'tcp', externalPort: 30022 });
   });
 
   afterAll(async () => {
