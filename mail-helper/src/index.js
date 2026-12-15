@@ -8,9 +8,12 @@
  *
  *  - RCPT: rejects recipients who one-click-unsubscribed from the
  *    authenticated sender (mail_suppressions_v) with a synchronous 5.7.1,
- *    checking every address on the recipient's forwarding chain; DB outages
- *    DEFER (fail closed).
- *  - End of message: strips client-forged List-Unsubscribe headers and, for
+ *    checking every address on the recipient's forwarding chain; then defers
+ *    (4.7.1) recipients over the account's hourly/daily send limit
+ *    (mail_send_limits_v, counted in mail_send_events). DB outages DEFER
+ *    (fail closed).
+ *  - End of message: records the accepted recipients for send limits, strips
+ *    client-forged List-Unsubscribe headers and, for
  *    single-recipient submissions, injects RFC 8058 one-click headers with
  *    an encrypted per-recipient token.
  *
@@ -25,7 +28,16 @@
 const { Decision, MilterServer, SMFIF } = require('milter');
 const { loadConfig } = require('./config');
 const { Db } = require('./db');
-const { parseAddress, rcptDecision, unsubscribeHeaders, isUnsubscribeHeader } = require('./filter');
+const { SendReservations } = require('./reservations');
+const {
+  DAY_MS,
+  HOUR_MS,
+  parseAddress,
+  rcptDecision,
+  sendLimitDecision,
+  unsubscribeHeaders,
+  isUnsubscribeHeader,
+} = require('./filter');
 
 /**
  * Milter reply for a non-continue filter decision. One terminal response:
@@ -53,6 +65,7 @@ function main() {
 
   // Per-transaction state keyed on the milter context.
   const transactions = new WeakMap();
+  const reservations = new SendReservations();
   const stateOf = (ctx) => {
     let state = transactions.get(ctx);
     if (!state) {
@@ -61,9 +74,15 @@ function main() {
     }
     return state;
   };
+  // Every way a transaction ends releases its send-limit reservations.
+  const endTransaction = (ctx) => {
+    const state = transactions.get(ctx);
+    if (state) reservations.release(state.sender, state.recipients.length);
+    transactions.delete(ctx);
+  };
 
   server.on('mail', (from, ctx) => {
-    transactions.delete(ctx); // new transaction on the same connection
+    endTransaction(ctx); // new transaction on the same connection
     stateOf(ctx).sender = parseAddress(from[0]);
     return Decision.continue();
   });
@@ -73,6 +92,14 @@ function main() {
     const address = parseAddress(to[0]);
     const decision = await rcptDecision(db, state.sender, address);
     if (decision.action !== 'continue') return milterReply(decision);
+    const inFlight = reservations.reserve(state.sender);
+    const limit = await sendLimitDecision(db, state.sender, inFlight);
+    if (limit.action !== 'continue' || transactions.get(ctx) !== state) {
+      // Deferred, or the transaction ended while we awaited the DB.
+      reservations.release(state.sender);
+      return limit.action !== 'continue' ? milterReply(limit) : Decision.continue();
+    }
+    state.accountId = limit.accountId;
     state.recipients.push(address);
     return Decision.continue();
   });
@@ -89,6 +116,14 @@ function main() {
 
   server.on('bodyEnd', async (_body, ctx) => {
     const state = stateOf(ctx);
+    if (state.accountId && state.recipients.length > 0) {
+      try {
+        await db.recordSend(state.accountId, state.recipients.length, new Date());
+      } catch (err) {
+        // The limit was checked at RCPT; a lost record only under-counts.
+        console.error(`mail-helper: send accounting failed: ${err.message}`);
+      }
+    }
     try {
       for (const [name, count] of Object.entries(state.forged)) {
         for (let index = count; index >= 1; index--) {
@@ -108,16 +143,24 @@ function main() {
       // happened at RCPT. Never block delivery here.
       console.error(`mail-helper: header injection failed: ${err.message}`);
     } finally {
-      transactions.delete(ctx);
+      // Released only after recordSend, so the recipients are always counted
+      // by one or the other.
+      endTransaction(ctx);
     }
     return Decision.accept();
   });
 
-  server.on('abort', (ctx) => transactions.delete(ctx));
-  server.on('close', (ctx) => transactions.delete(ctx));
+  server.on('abort', endTransaction);
+  server.on('close', endTransaction);
   server.on('error', (error, ctx) => {
     console.error('mail-helper: milter error', ctx?.id, error);
   });
+
+  // Send-limit windows look back at most 24 h; keep mail_send_events small.
+  const prune = () => db.pruneSendEvents(new Date(Date.now() - DAY_MS))
+    .catch((err) => console.error(`mail-helper: pruning send events failed: ${err.message}`));
+  prune();
+  setInterval(prune, HOUR_MS).unref();
 
   return server.listen().then(() => {
     console.log(`mail-helper: milter listening on ${config.socket}`);

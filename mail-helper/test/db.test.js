@@ -62,3 +62,46 @@ test('isSuppressed checks every resolved recipient with bound parameters', async
   assert.match(query.sql, /recipient IN \(\$2, \$3\)/);
   assert.deepEqual(query.params, ['app@example.com', 'a@example.net', 'b@example.net']);
 });
+
+/** Db with a recording fake pool returning `rows`. */
+function fakeDb(rows = []) {
+  const db = Object.create(Db.prototype);
+  db.queries = [];
+  db.pool = {
+    async query(sql, params) {
+      db.queries.push({ sql, params });
+      return { rows };
+    },
+  };
+  return db;
+}
+
+test('getSendUsage reads limits and window sums with placeholders in positional order', async () => {
+  const db = fakeDb([{ account_id: 'acc-1', hourly_limit: 10, daily_limit: null, last_hour: '3', last_day: '42' }]);
+  const hourSince = new Date('2026-12-15T11:00:00Z');
+  const daySince = new Date('2026-12-14T12:00:00Z');
+
+  assert.deepEqual(await db.getSendUsage('App@Example.COM', { hourSince, daySince }), {
+    accountId: 'acc-1', hourlyLimit: 10, dailyLimit: null, lastHour: 3, lastDay: 42,
+  });
+  const [{ sql, params }] = db.queries;
+  assert.match(sql, /FROM mail_send_limits_v l WHERE l\.sender = \$3/);
+  // MySQL rewrites $n to `?` by position, so $1..$3 must appear in order.
+  assert.deepEqual(sql.match(/\$\d+/g), ['$1', '$2', '$3']);
+  assert.deepEqual(params, [hourSince, daySince, 'app@example.com']);
+});
+
+test('getSendUsage returns null for an unmanaged sender', async () => {
+  assert.equal(await fakeDb([]).getSendUsage('ghost@example.com', { hourSince: new Date(), daySince: new Date() }), null);
+});
+
+test('recordSend and pruneSendEvents write mail_send_events with bound parameters', async () => {
+  const db = fakeDb();
+  const at = new Date('2026-12-15T12:00:00Z');
+  await db.recordSend('acc-1', 3, at);
+  await db.pruneSendEvents(at);
+  assert.match(db.queries[0].sql, /^INSERT INTO mail_send_events \(account_id, recipients, sent_at\) VALUES \(\$1, \$2, \$3\)$/);
+  assert.deepEqual(db.queries[0].params, ['acc-1', 3, at]);
+  assert.equal(db.queries[1].sql, 'DELETE FROM mail_send_events WHERE sent_at < $1');
+  assert.deepEqual(db.queries[1].params, [at]);
+});
