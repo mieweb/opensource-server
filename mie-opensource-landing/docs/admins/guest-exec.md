@@ -18,9 +18,11 @@ mieweb exec --site 1 --container 42 -- sudo -n apt-get update
 | Console mode | The container's `cmode` must be `shell`. Manager sets it on new containers (see below). |
 | Node credentials | `VM.Audit`, `VM.Console` and `VM.Config.Options` on the container. `root@pam` (see [Nodes](core-concepts/nodes.md#authentication)) has them; API tokens work too. |
 | Guest account | The guest must resolve the caller's exact Manager username to a non-root Linux account. The guest's numeric UID may differ from the Manager UID. This also applies to admins running commands in someone else's container and to the owner of a Manager API key. |
-| Guest tools | `sudo`, util-linux `setsid`, `timeout`, `id`, `sh`, `stty`, `mkdir`, `sleep`, `cat`, `wc`, `dd` and `od`. Images without a shell (distroless) are unsupported. |
+| Guest tools | POSIX `sh` and standard POSIX utilities, plus `sudo` and `setsid` (any implementation). Images without a shell (distroless) are unsupported. |
 
-If the guest account is missing, has a different name, resolves to UID 0, or `sudo` refuses the switch, Manager returns `guest_user_unavailable` before running the command. Check the guest's local account, directory service, and sudo configuration. A guest missing `sudo`, `setsid`, `timeout`, or `id` returns `exec_unavailable`.
+If the guest account is missing, has a different name, resolves to UID 0, or `sudo` refuses the switch, Manager returns `guest_user_unavailable` before running the command. Check the guest's local account, directory service, and sudo configuration. A guest missing `sudo`, `setsid`, `id`, or `cat` returns `exec_unavailable`.
+
+`sudo` and `setsid` are the only tools beyond POSIX. POSIX has no utility for switching users, and `setsid` keeps the command off the root console. Manager calls `setsid` with no options, so the util-linux and BusyBox versions both work.
 
 For a command that previously depended on implicit root, request elevation explicitly, for example `mieweb exec --site 1 --container 42 -- sudo -n apt-get update`. The guest's sudo policy must allow that command without a password prompt. The supplied base image grants passwordless sudo to members of `ldapusers`.
 

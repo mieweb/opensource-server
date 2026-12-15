@@ -1311,7 +1311,7 @@ paths:
       description: >-
         Proxmox guests only. The command runs through the Proxmox console API,
         so the guest needs no SSH route. It needs a POSIX `sh`, `sudo`,
-        `setsid`, `timeout`, and a non-root Linux account with the caller's exact Manager
+        `setsid`, and a non-root Linux account with the caller's exact Manager
         username. Guest and Manager numeric UIDs can differ. The Manager
         selects this account for both owners and admins. The
         executable and its arguments are passed as separate words, without
