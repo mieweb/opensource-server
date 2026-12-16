@@ -23,6 +23,7 @@ import {
   Select,
   Spinner,
   Switch,
+  Textarea,
   Tooltip,
   useToast,
 } from '@mieweb/ui';
@@ -54,6 +55,10 @@ const SERVICE_TYPES = [
   { value: 'srv', label: 'DNS (SRV record)' },
 ];
 
+function isHttpService(type: string) {
+  return type === 'http' || type === 'https';
+}
+
 const serviceSchema = z
   .object({
     id: z.number().optional(),
@@ -64,13 +69,14 @@ const serviceSchema = z
     externalDomainId: z.string().optional(),
     dnsName: z.string().optional(),
     authRequired: z.boolean().optional(),
+    authExceptions: z.string().optional(),
     deleted: z.boolean().optional(),
   })
   .refine(
     (s) =>
       s.deleted ||
-      s.id !== undefined || // existing services are immutable here
-      (s.type !== 'http' && s.type !== 'https') ||
+      s.id !== undefined || // existing services keep their domain
+      !isHttpService(s.type) ||
       !!s.externalDomainId,
     {
       message: 'An external domain is required for HTTP services',
@@ -172,6 +178,9 @@ export function ContainerFormPage() {
     queryKey: keys.container(siteId!, id!),
     queryFn: () => queries.getContainer(siteId!, id!),
     enabled: isEdit,
+    // The form initializes once per visit. Never seed it with cached public
+    // paths that have since been removed on a previous save.
+    gcTime: 0,
   });
   // Collaborators get a read-only view of a shared container: the whole form is
   // disabled and the save footer hidden. The server enforces the same rule
@@ -179,7 +188,7 @@ export function ContainerFormPage() {
   const isReadOnly =
     isEdit && !!container && !!session && !session.isAdmin && container.owner !== session.user;
 
-  const { register, handleSubmit, control, reset, watch, setValue, formState } = useForm<FormData>({
+  const { register, handleSubmit, control, reset, watch, setValue, setError, formState } = useForm<FormData>({
     resolver: zodResolver(schema),
     defaultValues: {
       services: [],
@@ -273,6 +282,7 @@ export function ContainerFormPage() {
           externalDomainId: s.httpService ? String(s.httpService.externalDomainId) : '',
           dnsName: s.dnsService?.dnsName || '',
           authRequired: !!s.httpService?.authRequired,
+          authExceptions: s.httpService?.authRequired ? s.httpService.authExceptions?.join('\n') : '',
           deleted: false,
         })),
         environmentVars: Object.entries(container.environmentVars || {}).map(([key, value]) => ({
@@ -382,6 +392,11 @@ export function ContainerFormPage() {
           externalDomainId: s.externalDomainId ? parseInt(s.externalDomainId, 10) : undefined,
           dnsName: s.dnsName,
           authRequired: s.authRequired,
+          ...(isHttpService(s.type) && {
+            authExceptions: s.authRequired
+              ? (s.authExceptions ?? '').split('\n').map((line) => line.trim()).filter(Boolean)
+              : [],
+          }),
         };
       });
       const payload = {
@@ -438,8 +453,15 @@ export function ContainerFormPage() {
         navigate(`/sites/${siteId}/containers`, { state: { dnsWarnings } });
       }
     },
-    onError: (err: ApiError) => {
+    onError: (err: ApiError, values) => {
       if (err.fields && Object.keys(err.fields).length > 0) {
+        for (const idx of values.services.keys()) {
+          const message = err.fields[`services.s${idx}.authExceptions`];
+          if (message) {
+            setError(`services.${idx}.authExceptions`, { type: 'server', message }, { shouldFocus: true });
+            return;
+          }
+        }
         const detail = Object.entries(err.fields)
           .map(([f, m]) => `${f}: ${m}`)
           .join('; ');
@@ -702,15 +724,13 @@ export function ContainerFormPage() {
             {services.fields.map((f, idx) => {
               const svc = watch(`services.${idx}`);
               if (svc.deleted) return null;
-              // Existing services (with id) are immutable except for
-              // authRequired and delete — the API only accepts updates to
-              // the auth flag. To change other fields, delete and re-add.
               const isExisting = !!svc.id;
               return (
                 <div key={f.id} className="grid gap-3 rounded-lg border border-border p-4">
                   {isExisting && (
                     <p className="text-xs text-muted-foreground">
-                      Existing service — only Require authentication can be changed. Delete and re-add to modify other fields.
+                      {isHttpService(svc.type) && 'You can edit authentication settings here. '}
+                      Delete and re-add this service to change its type, ports, or address.
                     </p>
                   )}
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_1fr_auto]">
@@ -724,7 +744,7 @@ export function ContainerFormPage() {
                         // selected (default to the site's first domain) so an
                         // HTTP service is never shown without one.
                         if (
-                          (next === 'http' || next === 'https') &&
+                          isHttpService(next) &&
                           !svc.externalDomainId &&
                           defaultExternalDomainId
                         ) {
@@ -754,7 +774,7 @@ export function ContainerFormPage() {
                       <Trash2 className="size-4" />
                     </Button>
                   </div>
-                  {(svc.type === 'http' || svc.type === 'https') && (
+                  {isHttpService(svc.type) && (
                     <div className="grid gap-3 sm:grid-cols-2">
                       <Input
                         label="External hostname"
@@ -774,10 +794,27 @@ export function ContainerFormPage() {
                       <Switch
                         label="Require authentication"
                         checked={!!svc.authRequired}
-                        onCheckedChange={(c) =>
-                          setValue(`services.${idx}.authRequired`, c)
-                        }
+                        onCheckedChange={(checked) => {
+                          setValue(`services.${idx}.authRequired`, checked);
+                          if (!checked) setValue(`services.${idx}.authExceptions`, '');
+                        }}
                       />
+                      {svc.authRequired && (
+                        <div className="sm:col-span-2">
+                          <Textarea
+                            label="Authentication exceptions"
+                            rows={3}
+                            className="font-mono text-sm"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            placeholder={'/health\n/api/webhooks/*'}
+                            helperText="Enter one exact path per line, or append /* to match paths under a directory. Matching routes are public for all HTTP methods and receive no proxy identity headers."
+                            error={formState.errors.services?.[idx]?.authExceptions?.message}
+                            {...register(`services.${idx}.authExceptions`)}
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
                   {(svc.type === 'tcp' || svc.type === 'udp') && (

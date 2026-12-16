@@ -100,6 +100,7 @@ async function buildAgentConfig(siteId) {
             externalHostname: service.httpService.externalHostname,
             backendProtocol: service.httpService.backendProtocol,
             authRequired: !!service.httpService.authRequired,
+            authExceptions: service.httpService.authExceptions,
             externalDomain: {
               name: service.httpService.externalDomain.name,
               authServer: service.httpService.externalDomain.authServer || null,

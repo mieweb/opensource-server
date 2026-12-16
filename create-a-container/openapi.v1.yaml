@@ -234,6 +234,7 @@ components:
             externalDomainId: { type: integer }
             backendProtocol: { type: string, enum: [http, https] }
             authRequired: { type: boolean }
+            authExceptions: { $ref: '#/components/schemas/AuthExceptions' }
             domain: { type: string, nullable: true }
         transportService:
           type: object
@@ -267,6 +268,21 @@ components:
         - failed
         - missing
         - unknown
+    AuthExceptions:
+      type: array
+      maxItems: 32
+      uniqueItems: true
+      items: { type: string, minLength: 1, maxLength: 256 }
+      example: ['/health', '/api/webhooks/*', '/.well-known/*']
+      description: >-
+        Public paths on an HTTP service with `authRequired` enabled. Exact paths
+        and trailing `/*` prefixes are case-sensitive and apply to all methods,
+        ignoring query strings. A prefix includes its trailing slash, so
+        `/hooks/*` matches `/hooks/` but leaves `/hooks` protected. Use absolute
+        paths with ASCII letters, digits, dots, underscores, tildes, and hyphens
+        in each segment. Empty interior segments, dot segments, `/*`, and the
+        `/oauth2` and `/_osaas_accounting` trees are reserved. Public requests
+        receive no trusted identity headers. Defaults to an empty list on create.
     ServiceInput:
       type: object
       required: [type, internalPort]
@@ -283,6 +299,7 @@ components:
         externalDomainId: { type: integer, description: Required for http/https }
         dnsName: { type: string, description: Required for srv }
         authRequired: { type: boolean }
+        authExceptions: { $ref: '#/components/schemas/AuthExceptions' }
     ServiceUpdate:
       allOf:
         - $ref: '#/components/schemas/ServiceInput'
@@ -1271,9 +1288,21 @@ paths:
                   description: >-
                     Keyed map of service changes (keys are arbitrary). Entries
                     with `deleted: true` remove the service `id`; entries with an
-                    `id` may toggle `authRequired`; entries without an `id`
-                    create a new service.
-                  additionalProperties: { $ref: '#/components/schemas/ServiceUpdate' }
+                    `id` may update `authRequired` or replace `authExceptions`.
+                    Omitted authentication settings stay unchanged. Send
+                    `authExceptions: []` to clear the list. Disabling authentication
+                    also clears the list. Entries without an `id` create a new service.
+                  additionalProperties:
+                    anyOf:
+                      - $ref: '#/components/schemas/ServiceUpdate'
+                      - type: object
+                        description: Edit or delete an existing service without resending its type and port.
+                        required: [id]
+                        properties:
+                          id: { type: integer }
+                          deleted: { type: boolean }
+                          authRequired: { type: boolean }
+                          authExceptions: { $ref: '#/components/schemas/AuthExceptions' }
                 environmentVars:
                   type: array
                   items: { $ref: '#/components/schemas/EnvVar' }

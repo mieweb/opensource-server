@@ -215,6 +215,7 @@ export interface ServiceHttp {
   externalDomainId: number;
   backendProtocol: 'http' | 'https';
   authRequired: boolean;
+  authExceptions: string[];
   domain?: string;
 }
 export interface ServiceTransport {
