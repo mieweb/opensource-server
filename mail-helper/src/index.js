@@ -120,8 +120,9 @@ function main() {
       try {
         await db.recordSend(state.accountId, state.recipients.length, new Date());
       } catch (err) {
-        // The limit was checked at RCPT; a lost record only under-counts.
         console.error(`mail-helper: send accounting failed: ${err.message}`);
+        endTransaction(ctx);
+        return milterReply({ action: 'tempfail', message: '4.3.0 Send accounting unavailable; try again later' });
       }
     }
     try {
