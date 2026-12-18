@@ -19,3 +19,11 @@ test('a tempfail is a single 451 REPLYCODE with a 4.x.x enhanced code', () => {
   assert.strictEqual(reply.command, SMFIR.REPLYCODE);
   assert.strictEqual(text(reply), '451 4.3.0 Suppression lookup unavailable (ECONNREFUSED)');
 });
+
+test('a send-limit deferral is a 451 4.7.1 REPLYCODE', () => {
+  const reply = milterReply({
+    action: 'tempfail',
+    message: '4.7.1 Hourly sending limit reached (10 recipients per hour); try again later',
+  });
+  assert.strictEqual(text(reply), '451 4.7.1 Hourly sending limit reached (10 recipients per hour); try again later');
+});

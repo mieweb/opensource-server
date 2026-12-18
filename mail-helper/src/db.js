@@ -1,7 +1,9 @@
 /**
- * Thin dialect-agnostic access to the read-only mail views (mail_senders_v,
- * mail_suppressions_v) as the mail_postfix role. No host means the local
- * unix socket (Postgres peer / MariaDB socket auth — no password).
+ * Thin dialect-agnostic access to the mail views (mail_senders_v,
+ * mail_suppressions_v, mail_forwards_v, mail_send_limits_v) as the
+ * mail_postfix role, plus mail_send_events — the one table it writes
+ * (send-limit accounting). No host means the local unix socket (Postgres
+ * peer / MariaDB socket auth — no password).
  */
 
 'use strict';
@@ -94,6 +96,43 @@ class Db {
       [String(sender).toLowerCase(), ...recipients],
     );
     return rows.length > 0;
+  }
+
+  /** Limits and recipients sent since each window start, or null when the
+   * address is not a managed sender. Placeholders appear in numeric order:
+   * the MySQL adapter rewrites $n to positional `?`. */
+  async getSendUsage(sender, { hourSince, daySince }) {
+    const { rows } = await this.pool.query(
+      `SELECT l.account_id, l.hourly_limit, l.daily_limit,
+        (SELECT COALESCE(SUM(e.recipients), 0) FROM mail_send_events e
+          WHERE e.account_id = l.account_id AND e.sent_at > $1) AS last_hour,
+        (SELECT COALESCE(SUM(e.recipients), 0) FROM mail_send_events e
+          WHERE e.account_id = l.account_id AND e.sent_at > $2) AS last_day
+      FROM mail_send_limits_v l WHERE l.sender = $3`,
+      [hourSince, daySince, String(sender).toLowerCase()],
+    );
+    if (!rows[0]) return null;
+    const limit = (value) => (value === null || value === undefined ? null : Number(value));
+    return {
+      accountId: String(rows[0].account_id),
+      hourlyLimit: limit(rows[0].hourly_limit),
+      dailyLimit: limit(rows[0].daily_limit),
+      // SUM is bigint/decimal — a string on both drivers.
+      lastHour: Number(rows[0].last_hour),
+      lastDay: Number(rows[0].last_day),
+    };
+  }
+
+  async recordSend(accountId, recipients, sentAt) {
+    await this.pool.query(
+      'INSERT INTO mail_send_events (account_id, recipients, sent_at) VALUES ($1, $2, $3)',
+      [accountId, recipients, sentAt],
+    );
+  }
+
+  /** Drop events older than the longest window. */
+  async pruneSendEvents(before) {
+    await this.pool.query('DELETE FROM mail_send_events WHERE sent_at < $1', [before]);
   }
 }
 
