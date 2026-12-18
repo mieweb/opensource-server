@@ -19,7 +19,7 @@ import { CheckCircle, XCircle, ClipboardList } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { keys, queries } from '@/lib/queries';
 import { FormPageHeader } from '@/components/FormPageHeader';
-import { RESOURCE_DEFAULTS, RESOURCE_LABELS, formatResourceValue } from '@/lib/resources';
+import { REQUEST_DEFAULTS, REQUEST_LABELS, formatResourceValue, requestTarget } from '@/lib/resources';
 import type { ResourceRequest } from '@/lib/types';
 
 export function ResourceRequestsPage() {
@@ -102,7 +102,7 @@ export function ResourceRequestsPage() {
                     <thead>
                       <tr className="border-b border-border bg-muted/20">
                         <th className="w-36 px-5 py-3.5 text-left font-medium">Site</th>
-                        <th className="w-40 px-5 py-3.5 text-left font-medium">Container</th>
+                        <th className="w-40 px-5 py-3.5 text-left font-medium">Target</th>
                         <th className="w-36 px-5 py-3.5 text-left font-medium">User</th>
                         <th className="w-32 px-5 py-3.5 text-left font-medium">Resource</th>
                         <th className="w-36 px-5 py-3.5 text-left font-medium">Amount</th>
@@ -114,15 +114,15 @@ export function ResourceRequestsPage() {
                     </thead>
                     <tbody>
                       {pendingRequests.map((req) => {
-                        const prevValue = RESOURCE_DEFAULTS[req.resourceType] ?? 0;
+                        const prevValue = REQUEST_DEFAULTS[req.resourceType] ?? 0;
                         return (
                           <tr key={req.id} className="border-b border-border last:border-0">
                             <td className="px-5 py-4 text-xs text-muted-foreground">{req.site?.name ?? '—'}</td>
-                            <td className="px-5 py-4 font-mono text-xs">{req.hostname}</td>
+                            <td className="px-5 py-4 font-mono text-xs">{requestTarget(req)}</td>
                             <td className="px-5 py-4">{req.username}</td>
                             <td className="px-5 py-4">
                               <Badge variant="outline" className="whitespace-nowrap">
-                                {RESOURCE_LABELS[req.resourceType] || req.resourceType}
+                                {REQUEST_LABELS[req.resourceType] || req.resourceType}
                               </Badge>
                             </td>
                             <td className="px-5 py-4 font-mono text-xs whitespace-nowrap">
@@ -166,7 +166,7 @@ export function ResourceRequestsPage() {
                                       adminComment: adminComments[req.id],
                                     })
                                   }
-                                  aria-label={`Approve request for ${req.hostname}`}
+                                  aria-label={`Approve request for ${requestTarget(req)}`}
                                 >
                                   Approve
                                 </Button>
@@ -181,7 +181,7 @@ export function ResourceRequestsPage() {
                                       adminComment: adminComments[req.id],
                                     })
                                   }
-                                  aria-label={`Deny request for ${req.hostname}`}
+                                  aria-label={`Deny request for ${requestTarget(req)}`}
                                 >
                                   Deny
                                 </Button>
@@ -218,7 +218,7 @@ export function ResourceRequestsPage() {
                     <thead>
                       <tr className="border-b border-border bg-muted/20">
                         <th className="w-36 px-5 py-3.5 text-left font-medium">Site</th>
-                        <th className="w-40 px-5 py-3.5 text-left font-medium">Container</th>
+                        <th className="w-40 px-5 py-3.5 text-left font-medium">Target</th>
                         <th className="w-36 px-5 py-3.5 text-left font-medium">User</th>
                         <th className="w-32 px-5 py-3.5 text-left font-medium">Resource</th>
                         <th className="w-36 px-5 py-3.5 text-left font-medium">Amount</th>
@@ -231,16 +231,16 @@ export function ResourceRequestsPage() {
                     </thead>
                     <tbody>
                       {closedRequests.map((req) => {
-                        const prevValue = RESOURCE_DEFAULTS[req.resourceType] ?? 0;
+                        const prevValue = REQUEST_DEFAULTS[req.resourceType] ?? 0;
                         const isApproved = req.status === 'approved';
                         return (
                           <tr key={req.id} className="border-b border-border last:border-0">
                             <td className="px-5 py-4 text-xs text-muted-foreground">{req.site?.name ?? '—'}</td>
-                            <td className="px-5 py-4 font-mono text-xs">{req.hostname}</td>
+                            <td className="px-5 py-4 font-mono text-xs">{requestTarget(req)}</td>
                             <td className="px-5 py-4">{req.username}</td>
                             <td className="px-5 py-4">
                               <Badge variant="outline" className="whitespace-nowrap">
-                                {RESOURCE_LABELS[req.resourceType] || req.resourceType}
+                                {REQUEST_LABELS[req.resourceType] || req.resourceType}
                               </Badge>
                             </td>
                             <td className="px-5 py-4 font-mono text-xs whitespace-nowrap">
