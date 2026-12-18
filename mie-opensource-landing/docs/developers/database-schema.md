@@ -24,6 +24,8 @@ erDiagram
     ExternalDomains ||--o{ MailAccounts : hosts
     MailAccounts ||--o{ MailSuppressions : "unsubscribed by"
     MailAccounts ||--o{ MailForwards : "forwards to"
+    MailAccounts ||--o{ ResourceRequests : "send-limit requests"
+    Sites ||--o{ ResourceRequests : "container requests"
     Users ||--o{ MailAccounts : owns
     Jobs ||--o{ JobStatuses : tracks
     Users }o--o{ Groups : "member of"
@@ -170,8 +172,25 @@ erDiagram
         bigint quotaBytes
         boolean unsubscribeHeaders "default true (RFC 8058)"
         boolean forwardKeepCopy "default true; with forwards, also deliver locally"
+        int sendLimitHourly "nullable = unlimited; recipients per rolling hour"
+        int sendLimitDaily "nullable = unlimited; recipients per rolling 24 h"
         date lastRotatedAt
         date deletedAt "paranoid soft delete; keeps suppressions"
+    }
+
+    ResourceRequests {
+        int id PK
+        int siteId FK "container requests; null for mail"
+        string hostname "container requests; null for mail"
+        uuid mailAccountId FK "send-limit requests; null for containers"
+        string username "requester"
+        string resourceType "memory|swap|cpus|rootfs|idleTime|mail_hourly|mail_daily|mail_unsubscribe"
+        int value
+        string status "pending|approved|denied"
+        text comment
+        text adminComment
+        string reviewedBy "admin uid, or system when auto-approved"
+        date reviewedAt
     }
 
     MailSuppressions {
@@ -277,13 +296,24 @@ Persistent bind-mount attached to a container (issue #421). Unique composite ind
 ### ExternalDomain
 Manages public domains for HTTP service exposure. `siteId` is nullable — when set, indicates the "default site" whose DNS is assumed pre-configured (e.g., wildcard A record). Global resource available to all sites. Has many HTTPServices. Cloudflare credentials used for both ACME DNS-01 challenges and cross-site A record management. `authServer` is an optional address of an [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) process (e.g. `http://127.0.0.1:4180`) that NGINX proxies `/oauth2/*` to for `auth_request` (see [External Domains](../admins/core-concepts/external-domains.md#authentication)). Mail gates (`mailEnabled`, `mailDnsVerified`, `mailMxVerified`) are changed only via the `…/mail/*` endpoints and reset on rename (DNS results belong to the old name); has many DkimKeys and MailAccounts.
 
+### ResourceRequest
+A user's request to change a resource, reviewed by an admin on the Resource Requests page. Two kinds share the table, distinguished by `resourceType`:
+
+| Kind | `resourceType` | Target | On approval |
+|------|----------------|--------|-------------|
+| Container | `memory`, `swap`, `cpus`, `rootfs`, `idleTime` | `siteId` + `hostname` + `username` (owner) | A reconfigure job (`idleTime`: read by the idle sweep); `getApprovedResources()` returns the latest approval per type |
+| Email send limit | `mail_hourly`, `mail_daily` | `mailAccountId` | The value is written to `MailAccount.sendLimitHourly`/`sendLimitDaily` |
+| Email unsubscribe headers | `mail_unsubscribe` (`0` = off, `1` = on) | `mailAccountId` | Written to `MailAccount.unsubscribeHeaders` |
+
+Admin requests are auto-approved (`reviewedBy` = admin uid); so are container requests the per-type policy in `resources/resource-requests/service.js` allows and email requests that tighten the setting — lowering or adding a limit, turning headers on (`reviewedBy` = `system`). Owners can also make tightening changes directly with `PATCH`; loosening ones are only possible through a request. Deleting a MailAccount row (only soft deletes happen in practice) cascades to its requests.
+
 ## Mail Models (issue #67)
 
 ### DkimKey
 RSA-2048 signing key per external domain, generated at domain creation (selector `osYYYYMMDD`). `status` supports future rotation. The private key is never serialized in API responses — it reaches only the mail-host agent snapshot and the admin DKIM export.
 
 ### MailAccount
-A user-owned SMTP/IMAP account on a can-send domain. Password stored as an Argon2id PHC string with `p=1` (Dovecot verifies via libsodium, which only supports parallelism 1); the plaintext is returned exactly once at create/rotate. `enabled` gates the SQL views, so disabling locks the account out instantly. Deletes are soft (`paranoid`, `deletedAt`): the row and its MailSuppressions survive, the account views exclude it, and recreating the same address restores the row — delete + recreate cannot shed opt-outs.
+A user-owned SMTP/IMAP account on a can-send domain. Password stored as an Argon2id PHC string with `p=1` (Dovecot verifies via libsodium, which only supports parallelism 1); the plaintext is returned exactly once at create/rotate. `enabled` gates the SQL views, so disabling locks the account out instantly. Deletes are soft (`paranoid`, `deletedAt`): the row and its MailSuppressions survive, the account views exclude it, and recreating the same address restores the row — delete + recreate cannot shed opt-outs. `sendLimitHourly`/`sendLimitDaily` cap recipients per rolling window (null = unlimited): accounts created by non-admins start at 10/100, admin-created ones unlimited; owners raise them through send-limit ResourceRequests, admins edit them directly. Turning `unsubscribeHeaders` off is likewise a request for owners. Recreating a deleted address resets them like a new account.
 
 ### MailSuppression
 A recipient who one-click-unsubscribed (RFC 8058) from a MailAccount, or was suppressed by an admin. Enforced synchronously at RCPT on the submission ports. Unsubscribe tokens are stateless — AES-256-GCM keys are HKDF-derived from the `SessionSecrets` rows (newest mints; older ones keep old links verifying), so there is no key table.
@@ -301,8 +331,11 @@ The dialect-aware views created by migration `20261008000006` (which contains th
 | `mail_recipients_v` | `recipient` — deliverable addresses on can-receive domains | Postfix `virtual_mailbox_maps` (unknown recipients rejected at RCPT) |
 | `mail_suppressions_v` | `sender`, `recipient` | opensource-mail-helper milter — reject at RCPT (`mail_postfix` role) |
 | `mail_forwards_v` | `source`, `destination` — one row per forward, plus (`source`, `source`) when keeping a copy; live, enabled accounts on can-receive domains | Postfix `virtual_alias_maps` (`mail_postfix` role; migration `20261119000001`) |
+| `mail_send_limits_v` | `sender`, `account_id`, `hourly_limit`, `daily_limit` (null = unlimited) — can-send accounts | opensource-mail-helper milter — defer over-limit recipients at RCPT (`mail_postfix` role; migration `20261215000000`) |
 
 Migration `20261012000000` creates the two read-only roles and grants; the views migration also grants best-effort so either ordering converges.
+
+`mail_send_events` (`account_id`, `recipients`, `sent_at`; migration `20261215000000`) is the one table the mail stack writes: opensource-mail-helper inserts a row per accepted submission and deletes rows older than 24 hours. `mail_postfix` has SELECT, INSERT and DELETE on it. It has no model — the manager never reads it.
 
 ## User Management Models
 

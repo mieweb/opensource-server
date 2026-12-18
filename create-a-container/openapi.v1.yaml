@@ -554,6 +554,8 @@ components:
         unsubscribeHeaders: { type: boolean, description: 'Add RFC 8058 List-Unsubscribe headers to submitted mail' }
         forwards: { type: array, items: { type: string, format: email }, maxItems: 5, description: 'Addresses that receive a copy of inbound mail (sorted)' }
         forwardKeepCopy: { type: boolean, description: 'With forwards set, also deliver to this mailbox' }
+        sendLimitHourly: { type: integer, nullable: true, description: 'Max recipients per rolling hour; null = unlimited. Non-admin-created accounts start at 10.' }
+        sendLimitDaily: { type: integer, nullable: true, description: 'Max recipients per rolling 24 hours; null = unlimited. Non-admin-created accounts start at 100.' }
         lastRotatedAt: { type: string, format: date-time, nullable: true }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -602,13 +604,18 @@ components:
         idleTime: { type: integer, description: 'Hours; default 72, 0 = never stop' }
     ResourceRequest:
       type: object
+      description: 'Container requests set siteId + hostname; email account requests (mail_hourly/mail_daily/mail_unsubscribe) set mailAccountId instead.'
       properties:
         id: { type: integer }
-        siteId: { type: integer }
-        hostname: { type: string }
+        siteId: { type: integer, nullable: true }
+        hostname: { type: string, nullable: true }
+        mailAccountId: { type: string, format: uuid, nullable: true }
         username: { type: string }
-        resourceType: { $ref: '#/components/schemas/ResourceType' }
-        value: { $ref: '#/components/schemas/ResourceValue' }
+        resourceType:
+          anyOf:
+            - { $ref: '#/components/schemas/ResourceType' }
+            - { type: string, enum: [mail_hourly, mail_daily, mail_unsubscribe], description: 'Email account requests (mailAccountId set)' }
+        value: { type: integer, minimum: 0, description: 'Container types: see ResourceValue. mail_hourly/mail_daily in recipients per hour/day; mail_unsubscribe 1 = headers on, 0 = off.' }
         status: { type: string, enum: [pending, approved, denied] }
         comment: { type: string, nullable: true }
         adminComment: { type: string, nullable: true }
@@ -622,6 +629,14 @@ components:
           properties:
             id: { type: integer }
             name: { type: string }
+        mailAccount:
+          type: object
+          nullable: true
+          description: 'Email account requests only (list endpoint); includes soft-deleted accounts'
+          properties:
+            id: { type: string, format: uuid }
+            localPart: { type: string }
+            domain: { type: object, nullable: true, properties: { name: { type: string } } }
     CollaboratorList:
       type: object
       properties:
@@ -2093,7 +2108,7 @@ paths:
     patch:
       operationId: update_mail_account
       tags: [Mail]
-      summary: Update a mail account (quota/transfer admin-only)
+      summary: Update a mail account (quota, send limits, and transfer are admin-only)
       requestBody:
         content:
           application/json:
@@ -2102,10 +2117,12 @@ paths:
               properties:
                 description: { type: string, maxLength: 255, nullable: true }
                 enabled: { type: boolean, description: Disabling locks the account out instantly }
-                unsubscribeHeaders: { type: boolean }
+                unsubscribeHeaders: { type: boolean, description: 'Owners can only turn them on; turning off is a request (POST /mail-accounts/{id}/requests)' }
                 forwards: { type: array, items: { type: string, format: email }, maxItems: 5, description: 'Replaces the forwarding set; [] removes forwarding. Cleared on ownership transfer unless given.' }
                 forwardKeepCopy: { type: boolean, description: 'With forwards set, also deliver to this mailbox (default true)' }
                 quotaMb: { type: integer, description: Admin-only }
+                sendLimitHourly: { type: integer, minimum: 1, nullable: true, description: 'null = unlimited. Owners can only lower it; raising is a request.' }
+                sendLimitDaily: { type: integer, minimum: 1, nullable: true, description: 'null = unlimited. Owners can only lower it; raising is a request.' }
                 username: { type: string, description: 'Admin-only ownership transfer — target username' }
       responses:
         '200':
@@ -2113,7 +2130,7 @@ paths:
           content:
             application/json:
               schema: { type: object, properties: { data: { $ref: '#/components/schemas/MailAccount' } } }
-        '403': { description: 'Admin-only field (code: admin_required)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: 'Admin-only field (code: admin_required), or a loosening change an owner must request instead (code: approval_required)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '404': { $ref: '#/components/responses/NotFound' }
         '422': { description: 'Transfer target inactive (code: user_inactive) or forwarding to the account itself (code: forward_to_self)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     delete:
@@ -2135,6 +2152,37 @@ paths:
           content:
             application/json:
               schema: { type: object, properties: { data: { $ref: '#/components/schemas/MailAccountSecret' } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /mail-accounts/{id}/requests:
+    parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+    post:
+      operationId: request_mail_account_changes
+      tags: [Mail]
+      summary: Request account changes that need admin approval (owner or admin)
+      description: >-
+        Files one ResourceRequest per field given (`mail_hourly`, `mail_daily`, `mail_unsubscribe`),
+        reviewed on the resource-requests endpoints. Auto-approved and applied immediately for admins,
+        or when the change tightens the setting (lowering or adding a limit, turning headers on);
+        otherwise `pending`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: At least one of sendLimitHourly, sendLimitDaily, unsubscribeHeaders.
+              properties:
+                sendLimitHourly: { type: integer, minimum: 1, maximum: 1000000, description: Recipients per rolling hour }
+                sendLimitDaily: { type: integer, minimum: 1, maximum: 1000000, description: Recipients per rolling 24 hours }
+                unsubscribeHeaders: { type: boolean, description: 'false requests turning RFC 8058 unsubscribe headers off' }
+                comment: { type: string, maxLength: 1000, nullable: true }
+      responses:
+        '201':
+          description: The filed requests
+          content:
+            application/json:
+              schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/ResourceRequest' } } } }
+        '400': { description: 'No requestable field given or a value out of range (code: invalid_request)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '404': { $ref: '#/components/responses/NotFound' }
   /mail-accounts/{id}/suppressions:
     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
@@ -2555,7 +2603,7 @@ paths:
     put:
       operationId: approve_resource_request
       tags: [Resource Requests]
-      summary: Approve a pending request and apply it to matching provisioned containers (admin). idleTime needs no provisioned container and enqueues no reconfigure job.
+      summary: Approve a pending request and apply it ? to matching provisioned containers, or to the email account (admin). idleTime and email requests need no provisioned container and enqueue no reconfigure job.
       parameters: [{ in: path, name: id, required: true, schema: { type: integer } }]
       requestBody:
         content:
@@ -2573,7 +2621,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: 'Request already reviewed (code: already_reviewed)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-        '422': { description: 'No provisioned container matches a memory/swap/cpus/rootfs request (code: container_not_found)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { description: 'No provisioned container matches a memory/swap/cpus/rootfs request (code: container_not_found), or the email account was deleted (code: mail_account_not_found)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
   /resource-requests/{id}/deny:
     put:
       operationId: deny_resource_request

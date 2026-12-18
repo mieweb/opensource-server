@@ -1,5 +1,5 @@
 const { Op } = require('sequelize');
-const { ResourceRequest, Container, Site, Job } = require('../../models');
+const { ResourceRequest, Container, Site, Job, MailAccount, ExternalDomain } = require('../../models');
 
 async function findAll({ username, statuses, siteId } = {}) {
   const where = {};
@@ -9,7 +9,18 @@ async function findAll({ username, statuses, siteId } = {}) {
   return ResourceRequest.findAll({
     where,
     order: [['createdAt', 'DESC']],
-    include: [{ association: 'site', attributes: ['id', 'name'] }],
+    include: [
+      { association: 'site', attributes: ['id', 'name'] },
+      // Email account requests: just enough to show the address (history
+      // keeps deleted accounts).
+      {
+        model: MailAccount,
+        as: 'mailAccount',
+        attributes: ['id', 'localPart'],
+        paranoid: false,
+        include: [{ model: ExternalDomain, as: 'domain', attributes: ['name'] }],
+      },
+    ],
   });
 }
 

@@ -22,6 +22,9 @@ function serializeMailAccount(a) {
     unsubscribeHeaders: a.unsubscribeHeaders,
     forwards: (a.forwards || []).map((f) => f.address).sort(),
     forwardKeepCopy: a.forwardKeepCopy,
+    // Recipients per rolling hour / 24 hours; null = unlimited.
+    sendLimitHourly: a.sendLimitHourly ?? null,
+    sendLimitDaily: a.sendLimitDaily ?? null,
     lastRotatedAt: a.lastRotatedAt,
     createdAt: a.createdAt,
     updatedAt: a.updatedAt,
