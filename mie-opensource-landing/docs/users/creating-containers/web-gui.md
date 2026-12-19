@@ -51,6 +51,10 @@ Both HTTP and HTTPS services are served to the public over HTTPS with automatic 
 
 HTTP and HTTPS services require selecting an external domain; the hostname defaults to the container hostname. TCP/UDP services are auto-assigned an external port.
 
+Turn on **Require authentication** to protect an HTTP or HTTPS service. To leave selected routes public, enter one path per line under [Authentication exceptions](../consuming-auth.md#authentication-exceptions).
+
+![An HTTP service with sign-in required except for a health check, webhooks, and discovery endpoints](img/authentication-exceptions.png)
+
 !!! note
 
     You'll need to add a TCP service with internal port 22 in order to expose the SSH connection to your container.

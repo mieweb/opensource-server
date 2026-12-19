@@ -1,8 +1,6 @@
 /**
- * nginx.conf.ejs render tests (node --test, no extra deps). Pins the
- * last-access accounting hooks: module/zone/vars in the http context,
- * per-service mirror + internal location, and their absence from the
- * default/landing/wildcard servers.
+ * nginx.conf.ejs render tests (node --test, no extra deps). Cover proxy
+ * routing, authentication, last-access accounting and static docs.
  */
 
 const test = require('node:test');
@@ -40,6 +38,24 @@ function proxyHeaders(conf, upstream) {
   return conf.slice(start, conf.indexOf('\n    }', start));
 }
 
+async function renderService(overrides = {}) {
+  const conf = await render({
+    httpServices: [{
+      ...httpService,
+      authRequired: true,
+      externalDomain: { name: 'example.com', authServer: 'https://auth.example.com' },
+      ...overrides,
+    }],
+  });
+  return conf.slice(conf.indexOf('server_name myapp.example.com;'), conf.indexOf('\nstream {'));
+}
+
+function locationBlock(server, match) {
+  const start = server.indexOf(`location ${match} {`);
+  assert.notStrictEqual(start, -1, `missing location ${match}`);
+  return server.slice(start, server.indexOf('\n    }', start));
+}
+
 test('bootstrap Manager proxy preserves the original Host authority and non-default port', async () => {
   const conf = await render({});
   const location = proxyHeaders(conf, 'http://localhost:3000');
@@ -66,6 +82,73 @@ test('configured Manager service proxy preserves authority while OAuth subreques
   assert.doesNotMatch(location, /proxy_set_header (?:Host|X-Forwarded-Host) \$host;/);
   assert.match(conf, /location \/oauth2\/ \{\s*proxy_pass https:\/\/auth\.example\.com;\s*proxy_set_header Host \$host;/);
   assert.match(conf, /location = \/oauth2\/auth \{[\s\S]*?proxy_set_header Host\s+\$host;/);
+});
+
+test('public paths bypass sign-in, clear identity and use the same application proxy settings', async () => {
+  const server = await renderService({ authExceptions: ['/health', '/api/webhooks/*', '/.well-known/*'] });
+  for (const match of ['= /health', '^~ /api/webhooks/', '^~ /.well-known/']) {
+    const block = locationBlock(server, match);
+    assert.doesNotMatch(block, /auth_request|proxy_set_header Authorization|proxy_pass_request_body off/);
+    for (const header of ['X-User', 'X-Preferred-Username', 'X-Groups', 'X-Email', 'X-Access-Token']) {
+      assert.match(block, new RegExp(`proxy_set_header ${header}\\s+"";`));
+    }
+    const uri = match.split(' ')[1];
+    assert.ok(block.includes(`proxy_pass http://10.254.1.5:3000${uri};`));
+    assert.match(block, /proxy_set_header Host \$http_host;/);
+    assert.match(block, /proxy_set_header Upgrade \$http_upgrade;/);
+    assert.match(block, /proxy_request_buffering off;/);
+  }
+  for (const match of ['/', '= /api/webhooks', '= /.well-known']) {
+    const block = locationBlock(server, match);
+    assert.match(block, /auth_request \/oauth2\/auth;/);
+    assert.match(block, /proxy_set_header X-User\s+\$auth_user;/);
+    assert.match(block, /proxy_pass http:\/\/10\.254\.1\.5:3000;/);
+  }
+});
+
+test('public health checks and webhooks count toward the same last access as protected routes', async () => {
+  const server = await renderService({ authExceptions: ['/health', '/api/webhooks/*'] });
+  for (const match of ['= /health', '^~ /api/webhooks/', '= /api/webhooks', '/']) {
+    const block = locationBlock(server, match);
+    assert.match(block, /set \$osaas_service_id "42";\s+mirror \/_osaas_accounting;\s+mirror_request_body off;/, match);
+  }
+  for (const match of ['/oauth2/', '= /oauth2/auth', '= /_osaas_accounting']) {
+    assert.doesNotMatch(locationBlock(server, match), /mirror \/_osaas_accounting;/, match);
+  }
+});
+
+test('exact root and slash paths do not expose other paths or introduce duplicate locations', async () => {
+  const server = await renderService({
+    authExceptions: ['/', '/ready/', '/hooks', '/hooks/', '/hooks/*', '/hooks/incoming/*'],
+  });
+  assert.match(locationBlock(server, '/'), /auth_request \/oauth2\/auth;/);
+  assert.match(locationBlock(server, '= /ready'), /auth_request \/oauth2\/auth;/);
+  for (const match of ['= /', '= /ready/', '= /hooks', '^~ /hooks/']) {
+    assert.doesNotMatch(locationBlock(server, match), /auth_request/);
+  }
+  assert.strictEqual(server.match(/location = \/hooks \{/g).length, 1);
+  assert.doesNotMatch(server, /location = \/hooks\/|location \^~ \/hooks\/incoming\//);
+});
+
+test('missing, empty or invalid exception lists keep the entire application protected', async () => {
+  const original = await renderService();
+  assert.match(locationBlock(original, '/'), /auth_request \/oauth2\/auth;/);
+  for (const authExceptions of [
+    [], null, '/health', ['/health', 42], ['/health', '/health'], ['/*'], ['/private*'],
+    ['/a//b'], ['/a/./b'], ['/a/../b'], ['/a/%2F'], ['/a?token'], ['/unsafe;'], ['/a\nb'],
+    ['/oauth2'], ['/oauth2/*'], ['/health', '/_osaas_accounting'], ['/' + 'x'.repeat(256)],
+    Array.from({ length: 33 }, (_, i) => '/' + i),
+  ]) {
+    assert.strictEqual(await renderService({ authExceptions }), original, JSON.stringify(authExceptions));
+  }
+});
+
+test('exceptions apply only with auth enabled and a configured auth server', async () => {
+  const authExceptions = ['/health', '/api/webhooks/*'];
+  assert.strictEqual(await renderService({ authRequired: false, authExceptions }), await renderService({ authRequired: false }));
+  const unavailable = await renderService({ externalDomain: httpService.externalDomain, authExceptions });
+  assert.match(locationBlock(unavailable, '/'), /return 503;/);
+  assert.doesNotMatch(unavailable, /location = \/health|location \^~ \/api\/webhooks\/|proxy_pass http:\/\/10\.254\.1\.5/);
 });
 
 test('http context loads the accounting module, dict, and vars', async () => {

@@ -56,6 +56,28 @@ function serializeUserEnvVars(environmentVars) {
   return Object.keys(normalized).length > 0 ? JSON.stringify(normalized) : null;
 }
 
+// Omitted settings on an existing service stay unchanged. Disabling auth
+// clears exceptions so re-enabling it cannot silently reopen public paths.
+function normalizeServiceProxySettings(key, input, type, current) {
+  if (type !== 'http') {
+    if (input.authExceptions !== undefined) {
+      throw new ApiError(400, 'invalid_service', 'Only HTTP services support authentication exceptions.');
+    }
+    return {};
+  }
+  const { authRequired = current?.authRequired ?? false } = input;
+  if (![true, false, 'true', 'false'].includes(authRequired)) {
+    throw new ApiError(400, 'invalid_service', 'authRequired must be a boolean.');
+  }
+  const required = authRequired === true || authRequired === 'true';
+  const { authExceptions = required ? current?.authExceptions ?? [] : [] } = input;
+  const error = HTTPService.authExceptionsError(authExceptions, required);
+  if (error) {
+    throw new ApiError(400, 'invalid_service', error, { [`services.${key}.authExceptions`]: error });
+  }
+  return { authRequired: required, authExceptions };
+}
+
 /**
  * Validate a single volume-attach entry from a create/update request. Returns
  * a normalized `{ name, mountPath, mode }` or throws ApiError. `hostPath` is
@@ -235,6 +257,7 @@ function serializeContainer(c, site, status) {
             externalDomainId: s.httpService.externalDomainId,
             backendProtocol: s.httpService.backendProtocol,
             authRequired: s.httpService.authRequired,
+            authExceptions: s.httpService.authExceptions,
             domain: s.httpService.externalDomain?.name,
           }
         : null,
@@ -761,7 +784,7 @@ router.post(
       if (services && typeof services === 'object') {
         for (const key in services) {
           const svc = services[key];
-          const { type, internalPort, externalHostname, externalDomainId, dnsName, authRequired } = svc;
+          const { type, internalPort, externalHostname, externalDomainId, dnsName } = svc;
           if (!type || !internalPort) continue;
           let serviceType;
           let protocol = null;
@@ -771,6 +794,7 @@ router.post(
             serviceType = 'transport';
             protocol = type;
           }
+          const proxySettings = normalizeServiceProxySettings(key, svc, serviceType);
           const createdService = await Service.create(
             { containerId: container.id, type: serviceType, internalPort: parseInt(internalPort, 10) },
             { transaction: t },
@@ -785,7 +809,7 @@ router.post(
                 externalHostname,
                 externalDomainId: parseInt(externalDomainId, 10),
                 backendProtocol: type === 'https' ? 'https' : 'http',
-                authRequired: authRequired === true || authRequired === 'true',
+                ...proxySettings,
               },
               { transaction: t },
             );
@@ -1009,7 +1033,8 @@ router.put(
         for (const key in services) {
           const { id, deleted } = services[key];
           if ((deleted === true || deleted === 'true') && id) {
-            const svc = await Service.findByPk(parseInt(id, 10), {
+            const svc = await Service.findOne({
+              where: { id: parseInt(id, 10), containerId: container.id },
               include: [
                 {
                   model: HTTPService,
@@ -1032,27 +1057,25 @@ router.put(
           }
         }
         for (const key in services) {
-          const { id, deleted, authRequired } = services[key];
+          const { id, deleted } = services[key];
           if (deleted === true || deleted === 'true' || !id) continue;
-          const svc = await Service.findByPk(parseInt(id, 10), {
+          const svc = await Service.findOne({
+            where: { id: parseInt(id, 10), containerId: container.id },
             include: [{ model: HTTPService, as: 'httpService' }],
             transaction: t,
           });
-          if (svc?.httpService) {
-            const next = authRequired === true || authRequired === 'true';
-            if (svc.httpService.authRequired !== next) {
-              await svc.httpService.update({ authRequired: next }, { transaction: t });
-            }
-          }
+          if (!svc) throw new ApiError(400, 'invalid_service', 'Unknown service for this container.');
+          const proxySettings = normalizeServiceProxySettings(key, services[key], svc.type, svc.httpService);
+          if (svc.httpService) await svc.httpService.update(proxySettings, { transaction: t });
         }
         const newHttp = [];
         for (const key in services) {
-          const { id, deleted, type, internalPort, externalHostname, externalDomainId, dnsName, authRequired } =
-            services[key];
+          const { id, deleted, type, internalPort, externalHostname, externalDomainId, dnsName } = services[key];
           if (deleted === true || deleted === 'true' || id || !type || !internalPort) continue;
           const serviceType =
             type === 'srv' ? 'dns' : type === 'http' || type === 'https' ? 'http' : 'transport';
           const protocol = serviceType === 'transport' ? type : null;
+          const proxySettings = normalizeServiceProxySettings(key, services[key], serviceType);
           const createdService = await Service.create(
             { containerId: container.id, type: serviceType, internalPort: parseInt(internalPort, 10) },
             { transaction: t },
@@ -1064,7 +1087,7 @@ router.put(
                 externalHostname,
                 externalDomainId,
                 backendProtocol: type === 'https' ? 'https' : 'http',
-                authRequired: authRequired === true || authRequired === 'true',
+                ...proxySettings,
               },
               { transaction: t },
             );

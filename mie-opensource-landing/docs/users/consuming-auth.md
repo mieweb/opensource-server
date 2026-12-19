@@ -1,17 +1,49 @@
 # Adding Authentication
 
-You can put a sign-in wall in front of any HTTP service so only authenticated users reach it — without writing login code yourself. Requests are authenticated by [oauth2-proxy](../admins/core-concepts/external-domains.md#authentication) before they ever reach your app; your app just reads who the user is.
+Protect an HTTP or HTTPS service with [oauth2-proxy](../admins/core-concepts/external-domains.md#authentication). The proxy handles sign-in and tells your app who the user is.
 
 ## Turn on authentication
 
 1. Make sure the external domain your service uses has an **oauth2-proxy URL** configured. This is an admin setup — if it isn't set, ask your environment administrator (see [External Domains — Authentication](../admins/core-concepts/external-domains.md#authentication)).
-2. Enable the **Require auth** checkbox on your HTTP service when [creating or editing the container](creating-containers/web-gui.md).
+2. When [creating or editing the container](creating-containers/web-gui.md), turn on **Require authentication** for the service. Leave **Authentication exceptions** empty to protect every application route.
+3. Save the container. Once the site agent applies the settings, visitors who haven't signed in are redirected to the sign-in page on protected routes.
 
-That's it — unauthenticated visitors are now redirected to sign in. The rest of this page is about reading the signed-in user's identity in your app, in three ways:
+## Authentication exceptions
 
-1. **Server-side apps** — read the identity headers NGINX adds to each proxied request.
-2. **Apps that need the raw token / extra claims** — read and (optionally) verify the access token.
-3. **Static / "serverless" frontends** — call oauth2-proxy's `/oauth2/userinfo` endpoint from the browser.
+To accept health probes or webhook deliveries without an interactive sign-in, enter one public path per line under **Authentication exceptions**. Use the narrowest rule that covers the endpoint.
+
+| Rule | Skips sign-in | Still requires sign-in |
+|------|---------------|------------------------|
+| `/health` | `/health`, `/health?probe=1` | `/health/`, `/healthz` |
+| `/api/webhooks/*` | `/api/webhooks/`, `/api/webhooks/order` | `/api/webhooks`, `/api/webhooks-old` |
+| `/.well-known/*` | `/.well-known/example` | `/.well-known` |
+| `/` | The home page | `/dashboard` |
+
+NGINX matches the normalized path case-sensitively and ignores the query string. Only a final `/*` matches a whole directory. Each service can have up to 32 unique paths of up to 256 characters each. Use ASCII letters, digits, `.`, `_`, `-` and `~` within path segments. The Manager rejects `/*`, repeated slashes, `.` or `..` segments, and the reserved paths `/oauth2` and `/_osaas_accounting` and their descendants.
+
+!!! warning "Public routes receive no proxy identity"
+    Exceptions apply to **every HTTP method**, even when the visitor has signed in. NGINX removes all five [identity headers](#identity-headers-server-side) on these routes. Your app must verify webhook signatures or other credentials itself. It still receives the request body and any `Authorization` header.
+
+!!! note "Public requests count as activity"
+    Webhook deliveries, visits to public pages, and health checks all count toward the service's **Last Access** time. The proxy reports activity at most once every 10 minutes per service. Regular health checks can keep a container running under the [planned idle shutdown policy](../developers/idle-shutdown.md#idle-rule). To let the container go idle, monitor its status without sending requests through the public proxy.
+
+To protect a route again, remove its rule and save. Turning off **Require authentication** makes the entire service public and clears its exceptions.
+
+For the container API, set `authRequired` to `true` and supply `authExceptions` on the service. For example, to update existing service `42` in a container PUT request, send the following body.
+
+```json
+{
+  "services": {
+    "web": {
+      "id": 42,
+      "authRequired": true,
+      "authExceptions": ["/health", "/api/webhooks/*"]
+    }
+  }
+}
+```
+
+Omit `authExceptions` to keep the saved list when authentication stays enabled. Send `[]` to clear it.
 
 ## Identity headers (server-side)
 
@@ -43,7 +75,7 @@ app.get('/', (req, res) => {
 ```
 
 !!! warning "Trust boundary"
-    These headers are trustworthy because every request reaches your service through the authenticating proxy, which sets them (and overwrites any a client tries to send). For this to hold, don't expose your container on a separate route that bypasses the proxy, and don't forward these headers on to untrusted third parties.
+    On protected routes, the proxy overwrites client-supplied identity headers. Only trust these headers if the backend can be reached exclusively through that proxy. Avoid exposing the same backend on an unprotected port or hostname, and keep the headers private.
 
 ## Reading and verifying the access token
 

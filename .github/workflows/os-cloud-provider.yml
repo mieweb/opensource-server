@@ -57,7 +57,7 @@ jobs:
       - run: pnpm build
 
       - run: npm ci --prefix ../../create-a-container
-      - run: npm test --prefix ../../create-a-container -- --runInBand --testPathPatterns='(cli-(device-)?auth|containers\.exec|guest-exec)\.test\.js$'
+      - run: npm test --prefix ../../create-a-container -- --runInBand --testPathPatterns='(cli-(device-)?auth|containers\.(exec|auth-exceptions)|guest-exec)\.test\.js$'
       - run: pnpm test:auth-integration
       - run: npm ci --prefix ../../agent
       - run: node --test ../../agent/test/nginx-template.test.js

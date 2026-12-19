@@ -117,6 +117,7 @@ erDiagram
         int externalDomainId FK
         enum backendProtocol "http | https (default: http)"
         boolean authRequired "default: false"
+        json authExceptions "non-null, default: []"
     }
 
     TransportServices {
@@ -267,7 +268,7 @@ LXC container on a Proxmox node. Unique composite index on `(nodeId, containerId
 ### Service (STI)
 Base model with `type` discriminator (`http`, `transport`, `dns`). Belongs to Container.
 
-- **HTTPService**: `(externalHostname, externalDomainId)` unique. Belongs to ExternalDomain. `backendProtocol` controls `proxy_pass` scheme (`http` or `https`). `authRequired` enables NGINX `auth_request` against the domain's oauth2-proxy — requires the domain's `authServer` to be configured.
+- **HTTPService**: `(externalHostname, externalDomainId)` unique. Belongs to ExternalDomain. `backendProtocol` controls the `proxy_pass` scheme (`http` or `https`). `authRequired` enables NGINX `auth_request` against the domain's configured `authServer`. `authExceptions` stores a JSON array of [public paths](../users/consuming-auth.md#authentication-exceptions). Disabling authentication clears the array.
 - **TransportService**: `(protocol, externalPort)` unique. `findNextAvailablePort()` static method.
 - **DnsService**: SRV records with `serviceName`.
 
