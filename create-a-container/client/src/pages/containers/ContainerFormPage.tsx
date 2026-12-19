@@ -809,7 +809,7 @@ export function ContainerFormPage() {
                             autoCorrect="off"
                             spellCheck={false}
                             placeholder={'/health\n/api/webhooks/*'}
-                            helperText="Enter one exact path per line, or append /* to match paths under a directory. Matching routes are public for all HTTP methods and receive no proxy identity headers."
+                            helperText="Enter one exact path per line, or append /* to match paths under a directory. Matching routes are public for all HTTP methods and receive no proxy identity headers. All requests count as activity, including health checks."
                             error={formState.errors.services?.[idx]?.authExceptions?.message}
                             {...register(`services.${idx}.authExceptions`)}
                           />

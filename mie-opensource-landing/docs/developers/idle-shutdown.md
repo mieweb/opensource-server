@@ -46,6 +46,7 @@ now - (max(service.lastAccessedAt) ?? container.createdAt) > idleTime hours
 - `idleTime = 0` exempts the container.
 - A container younger than its `idleTime` is never stopped, even if never accessed.
 - Only proxied HTTP and TCP/UDP traffic counts. SSH, direct-IP, SRV-only and service-less containers look idle; owners request `idleTime = 0`.
+- HTTP activity includes traffic to [public paths](../users/consuming-auth.md#authentication-exceptions), even on a service that otherwise requires sign-in. Regular health checks can keep a container active. Requests redirected to sign-in never reach the application and do not count.
 
 ## Building Blocks
 

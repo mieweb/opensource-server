@@ -97,13 +97,23 @@ test('public paths bypass sign-in, clear identity and use the same application p
     assert.match(block, /proxy_set_header Host \$http_host;/);
     assert.match(block, /proxy_set_header Upgrade \$http_upgrade;/);
     assert.match(block, /proxy_request_buffering off;/);
-    assert.match(block, /set \$osaas_service_id "42";\s+mirror \/_osaas_accounting;\s+mirror_request_body off;/);
   }
   for (const match of ['/', '= /api/webhooks', '= /.well-known']) {
     const block = locationBlock(server, match);
     assert.match(block, /auth_request \/oauth2\/auth;/);
     assert.match(block, /proxy_set_header X-User\s+\$auth_user;/);
     assert.match(block, /proxy_pass http:\/\/10\.254\.1\.5:3000;/);
+  }
+});
+
+test('public health checks and webhooks count toward the same last access as protected routes', async () => {
+  const server = await renderService({ authExceptions: ['/health', '/api/webhooks/*'] });
+  for (const match of ['= /health', '^~ /api/webhooks/', '= /api/webhooks', '/']) {
+    const block = locationBlock(server, match);
+    assert.match(block, /set \$osaas_service_id "42";\s+mirror \/_osaas_accounting;\s+mirror_request_body off;/, match);
+  }
+  for (const match of ['/oauth2/', '= /oauth2/auth', '= /_osaas_accounting']) {
+    assert.doesNotMatch(locationBlock(server, match), /mirror \/_osaas_accounting;/, match);
   }
 });
 

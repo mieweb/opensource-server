@@ -368,9 +368,9 @@ http {
     <%_ } else { _%>
     <%_ for (const { match, publicUri } of appLocations(authRequired ? service.authExceptions : [])) { _%>
     location <%= match %> {
-      <%_ /* Last-access accounting: runs in a parallel mirror subrequest,
-            after the auth gate. mirror_request_body off is REQUIRED to keep
-            uploads unbuffered (see #395). */ -%>
+      <%_ /* Every proxied application request counts as activity, including
+            public health checks and webhooks. On protected paths the mirror
+            runs after the auth gate. Keep uploads unbuffered (see #395). */ -%>
       set $osaas_service_id "<%= service.id %>";
       mirror /_osaas_accounting;
       mirror_request_body off;

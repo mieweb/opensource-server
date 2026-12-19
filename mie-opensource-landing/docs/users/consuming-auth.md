@@ -24,6 +24,9 @@ NGINX matches the normalized path case-sensitively and ignores the query string.
 !!! warning "Public routes receive no proxy identity"
     Exceptions apply to **every HTTP method**, even when the visitor has signed in. NGINX removes all five [identity headers](#identity-headers-server-side) on these routes. Your app must verify webhook signatures or other credentials itself. It still receives the request body and any `Authorization` header.
 
+!!! note "Public requests count as activity"
+    Webhook deliveries, visits to public pages, and health checks all count toward the service's **Last Access** time. The proxy reports activity at most once every 10 minutes per service. Regular health checks can keep a container running under the [planned idle shutdown policy](../developers/idle-shutdown.md#idle-rule). To let the container go idle, monitor its status without sending requests through the public proxy.
+
 To protect a route again, remove its rule and save. Turning off **Require authentication** makes the entire service public and clears its exceptions.
 
 For the container API, set `authRequired` to `true` and supply `authExceptions` on the service. For example, to update existing service `42` in a container PUT request, send the following body.
