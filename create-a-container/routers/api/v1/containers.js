@@ -58,7 +58,7 @@ function serializeUserEnvVars(environmentVars) {
 
 // Omitted settings on an existing service stay unchanged. Disabling auth
 // clears exceptions so re-enabling it cannot silently reopen public paths.
-function serviceAuthSettings(key, input, type, current) {
+function normalizeServiceProxySettings(key, input, type, current) {
   if (type !== 'http') {
     if (input.authExceptions !== undefined) {
       throw new ApiError(400, 'invalid_service', 'Only HTTP services support authentication exceptions.');
@@ -794,7 +794,7 @@ router.post(
             serviceType = 'transport';
             protocol = type;
           }
-          const auth = serviceAuthSettings(key, svc, serviceType);
+          const proxySettings = normalizeServiceProxySettings(key, svc, serviceType);
           const createdService = await Service.create(
             { containerId: container.id, type: serviceType, internalPort: parseInt(internalPort, 10) },
             { transaction: t },
@@ -809,7 +809,7 @@ router.post(
                 externalHostname,
                 externalDomainId: parseInt(externalDomainId, 10),
                 backendProtocol: type === 'https' ? 'https' : 'http',
-                ...auth,
+                ...proxySettings,
               },
               { transaction: t },
             );
@@ -1065,8 +1065,8 @@ router.put(
             transaction: t,
           });
           if (!svc) throw new ApiError(400, 'invalid_service', 'Unknown service for this container.');
-          const auth = serviceAuthSettings(key, services[key], svc.type, svc.httpService);
-          if (svc.httpService) await svc.httpService.update(auth, { transaction: t });
+          const proxySettings = normalizeServiceProxySettings(key, services[key], svc.type, svc.httpService);
+          if (svc.httpService) await svc.httpService.update(proxySettings, { transaction: t });
         }
         const newHttp = [];
         for (const key in services) {
@@ -1075,7 +1075,7 @@ router.put(
           const serviceType =
             type === 'srv' ? 'dns' : type === 'http' || type === 'https' ? 'http' : 'transport';
           const protocol = serviceType === 'transport' ? type : null;
-          const auth = serviceAuthSettings(key, services[key], serviceType);
+          const proxySettings = normalizeServiceProxySettings(key, services[key], serviceType);
           const createdService = await Service.create(
             { containerId: container.id, type: serviceType, internalPort: parseInt(internalPort, 10) },
             { transaction: t },
@@ -1087,7 +1087,7 @@ router.put(
                 externalHostname,
                 externalDomainId,
                 backendProtocol: type === 'https' ? 'https' : 'http',
-                ...auth,
+                ...proxySettings,
               },
               { transaction: t },
             );
