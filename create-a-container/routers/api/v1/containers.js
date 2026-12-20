@@ -796,9 +796,9 @@ router.post(
               { transaction: t },
             );
           } else {
-            const externalPort = await TransportService.nextAvailablePortInRange(protocol, 2000, 65565, t);
+            const externalPort = await TransportService.nextAvailablePortInRange(protocol, 2000, 65535, site.id, t);
             await TransportService.create(
-              { serviceId: createdService.id, protocol, externalPort },
+              { serviceId: createdService.id, siteId: site.id, protocol, externalPort },
               { transaction: t },
             );
           }
@@ -1076,9 +1076,9 @@ router.put(
               { transaction: t },
             );
           } else {
-            const externalPort = await TransportService.nextAvailablePortInRange(protocol, 2000, 65565);
+            const externalPort = await TransportService.nextAvailablePortInRange(protocol, 2000, 65535, site.id, t);
             await TransportService.create(
-              { serviceId: createdService.id, protocol, externalPort },
+              { serviceId: createdService.id, siteId: site.id, protocol, externalPort },
               { transaction: t },
             );
           }

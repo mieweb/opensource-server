@@ -1,8 +1,19 @@
 diff --git a/node_modules/sequelize/lib/dialects/sqlite/query-interface.js b/node_modules/sequelize/lib/dialects/sqlite/query-interface.js
-index c1626f6..3d43497 100644
+index c1626f6..cabbed3 100644
 --- a/node_modules/sequelize/lib/dialects/sqlite/query-interface.js
 +++ b/node_modules/sequelize/lib/dialects/sqlite/query-interface.js
-@@ -149,10 +149,8 @@ class SQLiteQueryInterface extends QueryInterface {
+@@ -112,7 +112,9 @@ class SQLiteQueryInterface extends QueryInterface {
+       referencedTableName: row.table,
+       referencedColumnName: row.to,
+       tableCatalog: database,
+-      referencedTableCatalog: database
++      referencedTableCatalog: database,
++      updateAction: row.on_update,
++      deleteAction: row.on_delete
+     }));
+   }
+   async dropAllTables(options) {
+@@ -149,10 +151,8 @@ class SQLiteQueryInterface extends QueryInterface {
          data[prop].unique = false;
        }
        for (const index of indexes) {
@@ -15,3 +26,16 @@ index c1626f6..3d43497 100644
          }
        }
        const foreignKeys = await this.getForeignKeyReferencesForTable(tableName, options);
+@@ -161,6 +161,12 @@ class SQLiteQueryInterface extends QueryInterface {
+           model: foreignKey.referencedTableName,
+           key: foreignKey.referencedColumnName
+         };
++        if (foreignKey.updateAction && foreignKey.updateAction !== "NO ACTION") {
++          data[foreignKey.columnName].onUpdate = foreignKey.updateAction;
++        }
++        if (foreignKey.deleteAction && foreignKey.deleteAction !== "NO ACTION") {
++          data[foreignKey.columnName].onDelete = foreignKey.deleteAction;
++        }
+       }
+       return data;
+     } catch (e) {

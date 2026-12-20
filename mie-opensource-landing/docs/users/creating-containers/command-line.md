@@ -52,8 +52,8 @@ Services use a zero-indexed array (`services[0]`, `services[1]`, etc.):
 
 | Type | Required Fields | Notes |
 |------|----------------|-------|
-| `tcp` | `internalPort` | External port auto-assigned |
-| `udp` | `internalPort` | External port auto-assigned (range 2000–65565) |
+| `tcp` | `internalPort` | External port auto-assigned per site (range 2000–65535) |
+| `udp` | `internalPort` | External port auto-assigned per site (range 2000–65535) |
 | `http` | `internalPort`, `externalHostname`, `externalDomainId` | Subdomain + domain |
 | `srv` | `internalPort`, `dnsName` | e.g., `_ldap._tcp` |
 
