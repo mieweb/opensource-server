@@ -236,6 +236,34 @@ http {
     <%_ } _%>
   }
 
+  <%_
+    function appLocations(rules) {
+      const locations = [{ match: '/', publicUri: '' }];
+      // These strings become nginx directives. Recheck the manager's grammar
+      // here and keep the entire service protected on a malformed snapshot.
+      if (!Array.isArray(rules) || rules.length > 32 || new Set(rules).size !== rules.length ||
+          !rules.every(rule => typeof rule === 'string' && rule.length <= 256 &&
+            /^\/(?:[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*(?:\/\*?)?)?$/.test(rule) &&
+            !/\/\.{1,2}(?:\/|$)/.test(rule) &&
+            !/^\/(?:oauth2|_osaas_accounting)(?:\/|$)/.test(rule))) return locations;
+
+      for (const rule of rules) {
+        // Omit redundant matches inside an already public subtree.
+        if (rules.some(other => other !== rule && other.endsWith('/*') && rule.startsWith(other.slice(0, -1)))) continue;
+        const prefix = rule.endsWith('/*');
+        const publicUri = prefix ? rule.slice(0, -1) : rule;
+        locations.push({ match: (prefix ? '^~ ' : '= ') + publicUri, publicUri });
+
+        // nginx would otherwise 301 /hooks to /hooks/ for any proxy location
+        // ending in a slash, even an exact match. Keep the bare path protected
+        // unless the owner explicitly included it too.
+        if (publicUri !== '/' && publicUri.endsWith('/') && !rules.includes(publicUri.slice(0, -1))) {
+          locations.push({ match: '= ' + publicUri.slice(0, -1), publicUri: '' });
+        }
+      }
+      return locations;
+    }
+  _%>
   <%_ httpServices.forEach((service, index) => { _%>
   <%_ const authRequired = service.authRequired; _%>
   <%_ const authServer = service.externalDomain.authServer; _%>
@@ -338,16 +366,16 @@ http {
       return 503;
     }
     <%_ } else { _%>
-    <%_ /* Proxy settings */ -%>
-    location / {
-      <%_ /* Last-access accounting: runs in a parallel mirror subrequest,
-            after the auth gate. mirror_request_body off is REQUIRED to keep
-            uploads unbuffered (see #395). */ -%>
+    <%_ for (const { match, publicUri } of appLocations(authRequired ? service.authExceptions : [])) { _%>
+    location <%= match %> {
+      <%_ /* Every proxied application request counts as activity, including
+            public health checks and webhooks. On protected paths the mirror
+            runs after the auth gate. Keep uploads unbuffered (see #395). */ -%>
       set $osaas_service_id "<%= service.id %>";
       mirror /_osaas_accounting;
       mirror_request_body off;
 
-      <%_ if (authRequired && authServer) { _%>
+      <%_ if (authRequired && !publicUri) { _%>
       auth_request /oauth2/auth;
 
       <%_ /* Capture identity from the auth subrequest and forward it to the backend. */ -%>
@@ -362,8 +390,17 @@ http {
       proxy_set_header X-Groups             $auth_groups;
       proxy_set_header X-Email              $auth_email;
       proxy_set_header X-Access-Token       $auth_token;
+      <%_ } else if (publicUri) { _%>
+      <%_ /* An anonymous caller must never supply the proxy's identity. */ -%>
+      proxy_set_header X-User               "";
+      proxy_set_header X-Preferred-Username "";
+      proxy_set_header X-Groups             "";
+      proxy_set_header X-Email              "";
+      proxy_set_header X-Access-Token       "";
       <%_ } _%>
-      proxy_pass <%= service.backendProtocol %>://<%= service.container.ipv4Address %>:<%= service.internalPort %>;
+      <%_ /* A literal URI on public locations makes nginx forward the same
+            normalized path it matched, with the original query string. */ -%>
+      proxy_pass <%= service.backendProtocol %>://<%= service.container.ipv4Address %>:<%= service.internalPort %><%= publicUri %>;
       proxy_http_version 1.1;
       
       <%_ /* Keep the original authority here too: the configured Manager is
@@ -396,6 +433,7 @@ http {
       proxy_buffers 4 32k;
       proxy_busy_buffers_size 64k;
     }
+    <%_ } _%>
 
     location = /_osaas_accounting {
       internal;

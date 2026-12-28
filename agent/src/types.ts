@@ -87,6 +87,8 @@ export interface HttpService {
   externalHostname: string;
   backendProtocol: string;
   authRequired: boolean;
+  /** Public exact paths or slash-delimited prefixes ending in /*. Absent on older managers. */
+  authExceptions?: string[];
   externalDomain: { name: string; authServer: string | null };
 }
 

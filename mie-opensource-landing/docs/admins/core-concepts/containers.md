@@ -57,5 +57,5 @@ caveats.
 
 Users can expose HTTP services from containers using [external domains](external-domains.md). Services are automatically configured with SSL/TLS certificates, reverse proxy routing, and DNS records.
 
-HTTP services can optionally require authentication via the **Require auth** checkbox. When enabled, NGINX authenticates requests against the domain's [oauth2-proxy server](external-domains.md#authentication) before proxying. Authenticated requests include identity headers (`X-User`, `X-Preferred-Username`, `X-Email`, `X-Groups`) forwarded to the backend — see [Adding Authentication](../../users/consuming-auth.md) for how apps consume them. See [External Domains — Authentication](external-domains.md#authentication) for configuration details.
+HTTP services can enable **Require authentication** to protect application routes through the domain's [oauth2-proxy server](external-domains.md#authentication). See [Adding Authentication](../../users/consuming-auth.md) for how to make selected paths public and use identity headers on protected routes.
 

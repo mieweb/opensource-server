@@ -123,7 +123,7 @@ PTR problems and missing `postmaster@`/`abuse@` mailboxes are warnings, not bloc
 
 ## Authentication
 
-HTTP services can require authentication via NGINX's [`auth_request`](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html) module, delegated to an [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) server that you run and configure. When a service has **Require auth** enabled, NGINX authenticates each request against oauth2-proxy's `/oauth2/auth` endpoint before proxying. Unauthenticated users are redirected to oauth2-proxy's sign-in page.
+When **Require authentication** is enabled, NGINX uses [`auth_request`](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html) to check protected requests against your [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) server's `/oauth2/auth` endpoint. Unauthenticated users are redirected to sign in. Service owners can configure [authentication exceptions](../../users/consuming-auth.md#authentication-exceptions) for routes that should receive no proxy identity.
 
 The manager does **not** provide authentication itself — you must deploy and configure a valid oauth2-proxy server (with your chosen OIDC/OAuth2 provider) and point the domain's **oauth2-proxy URL** at it.
 
@@ -132,7 +132,7 @@ The manager does **not** provide authentication itself — you must deploy and c
 Run oauth2-proxy with a config like the one below, then:
 
 1. **Point protected domains at it.** Set the **oauth2-proxy URL** on each external domain whose services should require auth to the address from `http_address` (e.g. `http://127.0.0.1:4180`).
-2. **Enable Require auth** on the individual services you want protected.
+2. Turn on **Require authentication** for the individual services you want protected.
 
 Copy this `oauth2-proxy.cfg`, fill in the four OIDC values from your identity provider plus a generated cookie secret, and run `oauth2-proxy --config=/etc/oauth2-proxy.cfg`:
 
@@ -228,5 +228,5 @@ sequenceDiagram
     end
 ```
 
-If **Require auth** is enabled but no **oauth2-proxy URL** is configured on the domain, NGINX serves a 503 "Authentication Unavailable" page.
+If **Require authentication** is enabled but the domain has no **oauth2-proxy URL**, NGINX serves a 503 "Authentication Unavailable" page even on routes listed as exceptions.
 
