@@ -56,6 +56,8 @@ export const keys = {
   group: (id: number | string) => ['groups', String(id)] as const,
   apikeys: () => ['apikeys'] as const,
   mailAccounts: () => ['mail-accounts'] as const,
+  /** Under the mailAccounts() prefix, so its invalidations cover both lists. */
+  mailAccountList: (all: boolean) => ['mail-accounts', 'list', all ? 'all' : 'mine'] as const,
   mailDomains: () => ['mail-accounts', 'domains'] as const,
   mailSuppressions: (id: string) => ['mail-accounts', id, 'suppressions'] as const,
   mailDns: (domainId: number | string) => ['external-domains', String(domainId), 'mail-dns'] as const,
@@ -154,7 +156,9 @@ export const queries = {
   listApiKeys: () => api.get<ApiKey[]>('/api/v1/apikeys'),
 
   // Mail accounts (issue #67)
-  listMailAccounts: () => api.get<MailAccount[]>('/api/v1/mail-accounts'),
+  /** `all` (admins only): every user's accounts instead of just the caller's. */
+  listMailAccounts: (all = false) =>
+    api.get<MailAccount[]>(`/api/v1/mail-accounts${all ? '?all=true' : ''}`),
   listMailDomains: () => api.get<MailDomain[]>('/api/v1/mail-accounts/domains'),
   listMailSuppressions: (id: string) =>
     api.get<MailSuppression[]>(`/api/v1/mail-accounts/${id}/suppressions`),

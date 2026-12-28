@@ -1,6 +1,6 @@
 # Email Service
 
-Authenticated SMTP submission + IMAP hosted by an agent (Postfix + Dovecot + OpenDKIM, + PostSRSd for forwarding), with DKIM signing, per-domain enablement, per-account forwarding, and RFC 8058 one-click unsubscribe. User-facing usage is covered in [Email Accounts](../users/email-accounts.md); per-domain DNS setup in [External Domains](core-concepts/external-domains.md#mail).
+Authenticated SMTP submission + IMAP hosted by an agent (Postfix + Dovecot + OpenDKIM, + PostSRSd for forwarding), with DKIM signing, per-domain enablement, per-account forwarding and send limits, and RFC 8058 one-click unsubscribe. User-facing usage is covered in [Email Accounts](../users/email-accounts.md); per-domain DNS setup in [External Domains](core-concepts/external-domains.md#mail).
 
 ## The Mail Host
 
@@ -16,6 +16,21 @@ Forwarded copies leave the mail host with the original sender's envelope address
 - Publish an SPF record for the mail hostname: `<mail hostname>. TXT "v=spf1 a -all"` (or `ip4:<mail IP>`; add the relay's include when using a relayhost).
 - The agent adds the mail hostname to the accepted domains so SRS bounces are delivered.
 - Side effect: inbound mail from outside senders shows an `SRS0=` `Return-Path` in mailboxes too.
+
+## Send Limits
+
+Outbound recipients per account are capped over a rolling hour and a rolling 24 hours (null = unlimited). [Users' view](../users/email-accounts.md#send-limits).
+
+| Account created by | Starting limits |
+|--------------------|-----------------|
+| Non-admin | 10/hour, 100/day |
+| Admin | Unlimited |
+
+- **Requests:** owners raise limits from **Email → Send limits**; review them with container requests on **Resource Requests** (resource `Email / hour` or `Email / day`). Approving writes the new value to the account. Owners can lower limits themselves.
+- **Direct edit:** on **Email**, turn on **All users' accounts**, then **Send limits** on any account. Leave a field empty for unlimited. API: `PATCH /api/v1/mail-accounts/{id}` with `sendLimitHourly` / `sendLimitDaily` (`null` = unlimited).
+- **Unsubscribe headers:** owners can turn them on but not off — the switch files a request (resource `Unsubscribe headers`, `On → Off`) reviewed the same way. Approve only for purely transactional senders. Admins toggle them directly.
+- **Enforcement:** opensource-mail-helper checks `mail_send_limits_v` at RCPT and defers over-limit recipients with `451 4.7.1`. It counts accepted recipients in `mail_send_events` and prunes rows older than 24 hours. A DB outage defers all submissions (fail closed). Recipients in open transactions are reserved in the milter process, so parallel connections from one account cannot jointly exceed a limit.
+- **Upgrade:** migration `20261215000000` sets 10/100 on every existing account whose owner is not an admin (creators were not recorded before).
 
 ## Settings
 
@@ -51,11 +66,11 @@ One-click unsubscribe links (`<manager>/u/<token>`) use the mail host agent's `M
 
 1. Set **Self-managed site id** to the site whose `externalIp` sends mail.
 2. Point Dovecot at `mail_accounts_v` and Postfix at `mail_senders_v` + `mail_recipients_v` (+ `mail_forwards_v` as `virtual_alias_maps` for forwarding), with Dovecot's `quota-status` guarding RCPT. The views are a documented, stable contract — see [Database Schema](../developers/database-schema.md#mail-views).
-3. Export DKIM keys per domain (`GET /api/v1/external-domains/{id}/mail/dkim` — admin-only, audited in the manager log) and use the agent templates under `agent/templates/mail/` as a reference. Run the `opensource-mail-helper` milter yourself for suppressions + unsubscribe headers (it only needs the DB views and the unsubscribe keys in its `config.local.json`), or skip them.
+3. Export DKIM keys per domain (`GET /api/v1/external-domains/{id}/mail/dkim` — admin-only, audited in the manager log) and use the agent templates under `agent/templates/mail/` as a reference. Run the `opensource-mail-helper` milter yourself for suppressions, unsubscribe headers and [send limits](#send-limits) (it only needs the DB views, `mail_send_events`, and the unsubscribe keys in its `config.local.json`), or skip them.
 
 ## DB Roles
 
-Migration `20261012000000` creates the read-only `mail_dovecot` and `mail_postfix` roles and grants SELECT on the views; `20261119000000` re-runs it for managers that predate the mail stack. On a local Postgres cluster the `opensource-server` package (install and every upgrade) grants the app user `CREATEROLE` and adds the `pg_hba`/`pg_ident` peer maps; elsewhere the migration logs the SQL for a DBA. Local mail hosts authenticate over the socket (Postgres peer via `pg_ident`); remote hosts need operator-set passwords (`ALTER ROLE … WITH PASSWORD`).
+Migration `20261012000000` creates the read-only `mail_dovecot` and `mail_postfix` roles and grants SELECT on the views; `20261119000000` re-runs it for managers that predate the mail stack. `20261215000000` also grants `mail_postfix` SELECT, INSERT and DELETE on `mail_send_events` (send-limit accounting), the only table the mail stack writes. On a local Postgres cluster the `opensource-server` package (install and every upgrade) grants the app user `CREATEROLE` and adds the `pg_hba`/`pg_ident` peer maps; elsewhere the migration logs the SQL for a DBA. Local mail hosts authenticate over the socket (Postgres peer via `pg_ident`); remote hosts need operator-set passwords (`ALTER ROLE … WITH PASSWORD`).
 
 ## Backups
 

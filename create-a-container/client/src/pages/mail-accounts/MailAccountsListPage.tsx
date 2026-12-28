@@ -4,28 +4,55 @@ import {
   Alert, AlertDescription, Badge, Button, PageHeader, Spinner, Switch,
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow, useToast,
 } from '@mieweb/ui';
-import { Forward, Mail, MailX, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Forward, Gauge, Mail, MailX, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
+import { useSession } from '@/lib/auth';
 import { keys, queries } from '@/lib/queries';
-import type { MailAccount, MailAccountSecret } from '@/lib/types';
+import { formatSendLimit } from '@/lib/resources';
+import type { MailAccount, MailAccountSecret, ResourceRequest } from '@/lib/types';
 import { useDocumentTitle } from '@/lib/useDocumentTitle';
 import { ForwardingModal } from './ForwardingModal';
 import { MailCredentialsAlert } from './MailCredentialsAlert';
 import { NewMailAccountForm } from './NewMailAccountForm';
+import { SendLimitsModal } from './SendLimitsModal';
 import { SuppressionsModal } from './SuppressionsModal';
+import { UnsubscribeHeadersRequestModal } from './UnsubscribeHeadersRequestModal';
+
+/** Pending request types per account, to flag changes awaiting approval. */
+function pendingTypesByAccount(requests: ResourceRequest[] | undefined) {
+  const byAccount = new Map<string, Set<string>>();
+  for (const r of requests ?? []) {
+    if (!r.mailAccountId) continue;
+    const types = byAccount.get(r.mailAccountId) ?? new Set<string>();
+    types.add(r.resourceType);
+    byAccount.set(r.mailAccountId, types);
+  }
+  return byAccount;
+}
 
 export function MailAccountsListPage() {
   useDocumentTitle('Email accounts');
+  const { data: session } = useSession();
+  const isAdmin = !!session?.isAdmin;
+  const [showAll, setShowAll] = useState(false);
+  const listAll = isAdmin && showAll;
   const { data, isLoading, error } = useQuery({
-    queryKey: keys.mailAccounts(),
-    queryFn: queries.listMailAccounts,
+    queryKey: keys.mailAccountList(listAll),
+    queryFn: () => queries.listMailAccounts(listAll),
   });
+  const { data: pendingRequests } = useQuery({
+    queryKey: keys.resourceRequests('pending'),
+    queryFn: () => queries.listResourceRequests('pending'),
+  });
+  const pending = pendingTypesByAccount(pendingRequests);
   const qc = useQueryClient();
   const toast = useToast();
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<MailAccountSecret | null>(null);
   const [suppressionsFor, setSuppressionsFor] = useState<MailAccount | null>(null);
   const [forwardingFor, setForwardingFor] = useState<MailAccount | null>(null);
+  const [limitsFor, setLimitsFor] = useState<MailAccount | null>(null);
+  const [headersOffFor, setHeadersOffFor] = useState<MailAccount | null>(null);
 
   const invalidate = () => qc.invalidateQueries({ queryKey: keys.mailAccounts() });
 
@@ -62,16 +89,25 @@ export function MailAccountsListPage() {
         subtitle="SMTP submission and IMAP mailboxes on your external domains"
         icon={<Mail className="size-6" />}
         actions={
-          !creating && (
-            <Button
-              variant="primary"
-              className="cursor-pointer"
-              leftIcon={<Plus className="size-4" />}
-              onClick={() => setCreating(true)}
-            >
-              New email account
-            </Button>
-          )
+          <div className="flex flex-wrap items-center gap-4">
+            {isAdmin && (
+              <Switch
+                label="All users' accounts"
+                checked={showAll}
+                onCheckedChange={setShowAll}
+              />
+            )}
+            {!creating && (
+              <Button
+                variant="primary"
+                className="cursor-pointer"
+                leftIcon={<Plus className="size-4" />}
+                onClick={() => setCreating(true)}
+              >
+                New email account
+              </Button>
+            )}
+          </div>
         }
       />
 
@@ -112,9 +148,11 @@ export function MailAccountsListPage() {
           <TableHeader>
             <TableRow>
               <TableHead>Address</TableHead>
+              {listAll && <TableHead>Owner</TableHead>}
               <TableHead>Description</TableHead>
               <TableHead>Status</TableHead>
               <TableHead>Quota</TableHead>
+              <TableHead>Send limit</TableHead>
               <TableHead>Unsubscribe headers</TableHead>
               <TableHead className="text-right">Actions</TableHead>
             </TableRow>
@@ -123,6 +161,7 @@ export function MailAccountsListPage() {
             {data.map((a: MailAccount) => (
               <TableRow key={a.id}>
                 <TableCell className="font-mono text-sm">{a.address}</TableCell>
+                {listAll && <TableCell>{a.owner ?? '—'}</TableCell>}
                 <TableCell>{a.description || '—'}</TableCell>
                 <TableCell>
                   <div className="flex flex-wrap gap-1">
@@ -144,14 +183,32 @@ export function MailAccountsListPage() {
                   </div>
                 </TableCell>
                 <TableCell>{a.quotaMb} MB</TableCell>
+                <TableCell className="whitespace-nowrap text-sm">
+                  {formatSendLimit(a.sendLimitHourly, 'hour')}
+                  <br />
+                  {formatSendLimit(a.sendLimitDaily, 'day')}
+                  {(pending.get(a.id)?.has('mail_hourly') || pending.get(a.id)?.has('mail_daily')) && (
+                    <div>
+                      <Badge variant="warning">Change pending</Badge>
+                    </div>
+                  )}
+                </TableCell>
                 <TableCell>
-                  <Switch
-                    checked={a.unsubscribeHeaders}
-                    onCheckedChange={(checked: boolean) =>
-                      patch.mutate({ id: a.id, body: { unsubscribeHeaders: checked } })
-                    }
-                    aria-label={`Toggle RFC 8058 unsubscribe headers for ${a.address}`}
-                  />
+                  <div className="flex flex-col items-start gap-1">
+                    <Switch
+                      checked={a.unsubscribeHeaders}
+                      onCheckedChange={(checked: boolean) => {
+                        // Owners turn headers off only through an admin-approved request.
+                        if (!checked && !isAdmin) setHeadersOffFor(a);
+                        else patch.mutate({ id: a.id, body: { unsubscribeHeaders: checked } });
+                      }}
+                      disabled={!isAdmin && a.unsubscribeHeaders && pending.get(a.id)?.has('mail_unsubscribe')}
+                      aria-label={`Toggle RFC 8058 unsubscribe headers for ${a.address}`}
+                    />
+                    {pending.get(a.id)?.has('mail_unsubscribe') && (
+                      <Badge variant="warning">Off requested</Badge>
+                    )}
+                  </div>
                 </TableCell>
                 <TableCell className="text-right">
                   <div className="flex flex-wrap justify-end gap-2">
@@ -191,6 +248,16 @@ export function MailAccountsListPage() {
                       variant="ghost"
                       size="sm"
                       className="cursor-pointer"
+                      leftIcon={<Gauge className="size-4" />}
+                      onClick={() => setLimitsFor(a)}
+                      aria-label={`Send limits for ${a.address}`}
+                    >
+                      Send limits
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="cursor-pointer"
                       onClick={() => patch.mutate({ id: a.id, body: { enabled: !a.enabled } })}
                       disabled={patch.isPending}
                     >
@@ -223,6 +290,12 @@ export function MailAccountsListPage() {
       )}
       {forwardingFor && (
         <ForwardingModal account={forwardingFor} onClose={() => setForwardingFor(null)} />
+      )}
+      {limitsFor && (
+        <SendLimitsModal account={limitsFor} onClose={() => setLimitsFor(null)} />
+      )}
+      {headersOffFor && (
+        <UnsubscribeHeadersRequestModal account={headersOffFor} onClose={() => setHeadersOffFor(null)} />
       )}
     </div>
   );
