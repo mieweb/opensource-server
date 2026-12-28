@@ -120,13 +120,110 @@ describe('createAccount', () => {
     await svc.createAccount(adminSession, { externalDomainId: 1, localPart: 'app', quotaMb: 10 });
     expect(repo.create.mock.calls[0][0].quotaBytes).toBe(10 * 1024 * 1024);
   });
+
+  test('non-admins get the 10/100 send-limit baseline; admin-created accounts are unlimited', async () => {
+    await svc.createAccount(session, { externalDomainId: 1, localPart: 'app' });
+    expect(repo.create.mock.calls[0][0]).toMatchObject({ sendLimitHourly: 10, sendLimitDaily: 100 });
+    await svc.createAccount(adminSession, { externalDomainId: 1, localPart: 'other' });
+    expect(repo.create.mock.calls[1][0]).toMatchObject({ sendLimitHourly: null, sendLimitDaily: null });
+  });
+
+  test('a non-admin recreating a deleted address gets the baseline back', async () => {
+    repo.findByAddress.mockResolvedValue(accountRow({ deletedAt: new Date(), sendLimitDaily: 5000 }));
+    await svc.createAccount(session, { externalDomainId: 1, localPart: 'app' });
+    expect(repo.restore.mock.calls[0][1]).toMatchObject({ sendLimitHourly: 10, sendLimitDaily: 100 });
+  });
 });
 
+describe('account requests', () => {
+  beforeEach(() => {
+    repo.createAccountRequests.mockImplementation(async (account, requests) => requests);
+  });
+
+  test('owners may tighten requestable fields directly but loosening needs approval', async () => {
+    repo.findById.mockResolvedValue(accountRow({ sendLimitHourly: 10, sendLimitDaily: 100, unsubscribeHeaders: false }));
+    await svc.updateAccount(session, 'x-id', { sendLimitDaily: 50, unsubscribeHeaders: true });
+    expect(repo.update.mock.calls[0][1]).toEqual({ sendLimitDaily: 50, unsubscribeHeaders: true });
+
+    repo.findById.mockResolvedValue(accountRow({ sendLimitHourly: 10, sendLimitDaily: 100, unsubscribeHeaders: true }));
+    for (const body of [{ sendLimitDaily: 500 }, { sendLimitHourly: null }, { unsubscribeHeaders: false }]) {
+      await expect(svc.updateAccount(session, 'x-id', body))
+        .rejects.toMatchObject({ status: 403, code: 'approval_required' });
+    }
+  });
+
+  test('admins set requestable fields directly; null clears a limit', async () => {
+    repo.findById.mockResolvedValue(accountRow({ unsubscribeHeaders: true }));
+    await svc.updateAccount(adminSession, 'x-id', { sendLimitHourly: null, sendLimitDaily: 500, unsubscribeHeaders: false });
+    expect(repo.update.mock.calls[0][1]).toEqual({ sendLimitHourly: null, sendLimitDaily: 500, unsubscribeHeaders: false });
+  });
+
+  test('a non-admin raise is filed pending and nothing is applied', async () => {
+    repo.findById.mockResolvedValue(accountRow({ sendLimitHourly: 10, sendLimitDaily: 100 }));
+    const rows = await svc.requestChanges(session, 'x-id', { sendLimitDaily: 500, comment: 'newsletter' });
+    expect(rows).toEqual([expect.objectContaining({
+      username: 'alice', resourceType: 'mail_daily', value: 500, comment: 'newsletter',
+      status: 'pending', reviewedBy: null, reviewedAt: null,
+    })]);
+    expect(repo.createAccountRequests.mock.calls[0][2]).toEqual({});
+  });
+
+  test('tightening is auto-approved and applied with the request rows', async () => {
+    repo.findById.mockResolvedValue(accountRow({ sendLimitHourly: 10, sendLimitDaily: 100 }));
+    const rows = await svc.requestChanges(session, 'x-id', { sendLimitHourly: 5, sendLimitDaily: 200 });
+    expect(rows.map((r) => [r.resourceType, r.status, r.reviewedBy])).toEqual([
+      ['mail_hourly', 'approved', 'system'],
+      ['mail_daily', 'pending', null],
+    ]);
+    expect(repo.createAccountRequests.mock.calls[0][2]).toEqual({ sendLimitHourly: 5 });
+  });
+
+  test('adding a limit to an unlimited account is tightening', async () => {
+    repo.findById.mockResolvedValue(accountRow({ sendLimitHourly: null, sendLimitDaily: null }));
+    const [row] = await svc.requestChanges(session, 'x-id', { sendLimitHourly: 50 });
+    expect(row.status).toBe('approved');
+  });
+
+  test('turning unsubscribe headers off is a pending request stored as 0', async () => {
+    repo.findById.mockResolvedValue(accountRow({ unsubscribeHeaders: true }));
+    const [row] = await svc.requestChanges(session, 'x-id', { unsubscribeHeaders: false, comment: 'receipts' });
+    expect(row).toMatchObject({ resourceType: 'mail_unsubscribe', value: 0, status: 'pending' });
+    expect(repo.createAccountRequests.mock.calls[0][2]).toEqual({});
+  });
+
+  test('admin requests are approved and applied immediately', async () => {
+    repo.findById.mockResolvedValue(accountRow({ sendLimitHourly: 10, sendLimitDaily: 100 }));
+    const [row] = await svc.requestChanges(adminSession, 'x-id', { sendLimitDaily: 10000 });
+    expect(row).toMatchObject({ status: 'approved', reviewedBy: 'root-admin', username: 'root-admin' });
+    expect(repo.createAccountRequests.mock.calls[0][2]).toEqual({ sendLimitDaily: 10000 });
+  });
+
+  test('requests for someone else\'s account are 404 (existence hidden)', async () => {
+    repo.findById.mockResolvedValue(accountRow({ uidNumber: 9999 }));
+    await expect(svc.requestChanges(session, 'x-id', { sendLimitDaily: 500 }))
+      .rejects.toMatchObject({ status: 404 });
+    expect(repo.createAccountRequests).not.toHaveBeenCalled();
+  });
+
+  test('applyAccountRequest writes the matching column, 422 when the account is gone', async () => {
+    repo.setAccountField.mockResolvedValue(true);
+    await svc.applyAccountRequest({ mailAccountId: 'acc', resourceType: 'mail_hourly', value: 50 });
+    expect(repo.setAccountField).toHaveBeenCalledWith('acc', 'sendLimitHourly', 50);
+    await svc.applyAccountRequest({ mailAccountId: 'acc', resourceType: 'mail_unsubscribe', value: 0 });
+    expect(repo.setAccountField).toHaveBeenLastCalledWith('acc', 'unsubscribeHeaders', false);
+
+    repo.setAccountField.mockResolvedValue(false);
+    await expect(svc.applyAccountRequest({ mailAccountId: 'acc', resourceType: 'mail_daily', value: 500 }))
+      .rejects.toMatchObject({ status: 422, code: 'mail_account_not_found' });
+    await expect(svc.applyAccountRequest({ mailAccountId: 'acc', resourceType: 'memory', value: 1 }))
+      .rejects.toMatchObject({ status: 422 });
+  });
+});
 describe('updateAccount', () => {
-  test('owner can toggle enabled/unsubscribeHeaders but not quota or transfer', async () => {
-    repo.findById.mockResolvedValue(accountRow());
-    await svc.updateAccount(session, 'x-id', { enabled: false, unsubscribeHeaders: false });
-    expect(repo.update.mock.calls[0][1]).toEqual({ enabled: false, unsubscribeHeaders: false });
+  test('owner can toggle enabled and turn unsubscribe headers on, but not quota or transfer', async () => {
+    repo.findById.mockResolvedValue(accountRow({ unsubscribeHeaders: false }));
+    await svc.updateAccount(session, 'x-id', { enabled: false, unsubscribeHeaders: true });
+    expect(repo.update.mock.calls[0][1]).toEqual({ enabled: false, unsubscribeHeaders: true });
     expect(repo.update.mock.calls[0][3]).toEqual({ expectedOwnerUidNumber: user.uidNumber });
 
     await expect(svc.updateAccount(session, 'x-id', { quotaMb: 5 }))

@@ -16,10 +16,20 @@ const RESOURCE_DEFAULTS = {
 
 const VALID_RESOURCE_TYPES = Object.keys(RESOURCE_DEFAULTS);
 
+// Email account requests target a MailAccount (mailAccountId) instead of a
+// container (siteId + hostname); approval writes the value to the account.
+// mail_unsubscribe stores unsubscribe headers as 1 (on) / 0 (off).
+const MAIL_RESOURCE_TYPES = ['mail_hourly', 'mail_daily', 'mail_unsubscribe'];
+
 module.exports = (sequelize, DataTypes) => {
   class ResourceRequest extends Model {
     static associate(models) {
       ResourceRequest.belongsTo(models.Site, { foreignKey: 'siteId', as: 'site' });
+      ResourceRequest.belongsTo(models.MailAccount, {
+        foreignKey: 'mailAccountId',
+        as: 'mailAccount',
+        onDelete: 'CASCADE',
+      });
     }
 
     /**
@@ -51,14 +61,18 @@ module.exports = (sequelize, DataTypes) => {
     {
       siteId: {
         type: DataTypes.INTEGER,
-        allowNull: false,
+        allowNull: true,
       },
       hostname: {
         type: DataTypes.STRING(255),
-        allowNull: false,
+        allowNull: true,
         validate: {
           notEmpty: true,
         },
+      },
+      mailAccountId: {
+        type: DataTypes.UUID,
+        allowNull: true,
       },
       username: {
         type: DataTypes.STRING(255),
@@ -71,7 +85,7 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.STRING(20),
         allowNull: false,
         validate: {
-          isIn: [VALID_RESOURCE_TYPES],
+          isIn: [[...VALID_RESOURCE_TYPES, ...MAIL_RESOURCE_TYPES]],
         },
       },
       value: {
@@ -116,6 +130,7 @@ module.exports = (sequelize, DataTypes) => {
 
   ResourceRequest.RESOURCE_DEFAULTS = RESOURCE_DEFAULTS;
   ResourceRequest.VALID_RESOURCE_TYPES = VALID_RESOURCE_TYPES;
+  ResourceRequest.MAIL_RESOURCE_TYPES = MAIL_RESOURCE_TYPES;
 
   return ResourceRequest;
 };

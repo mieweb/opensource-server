@@ -79,7 +79,7 @@ describe('/api/v1/resource-requests', () => {
       await makeRequest({});
       const res = await as(aliceKey).get('/');
       expect(Object.keys(res.body.data[0]).sort()).toEqual([
-        'adminComment', 'comment', 'createdAt', 'hostname', 'id', 'resourceType', 'reviewedAt',
+        'adminComment', 'comment', 'createdAt', 'hostname', 'id', 'mailAccountId', 'resourceType', 'reviewedAt',
         'reviewedBy', 'site', 'siteId', 'status', 'updatedAt', 'username', 'value',
       ]);
     });

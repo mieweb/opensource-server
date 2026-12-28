@@ -1,4 +1,5 @@
 const repo = require('./repository');
+const mailAccounts = require('../mailaccounts/service');
 const { ResourceRequest } = require('../../models');
 const { ApiError } = require('../../middlewares/api');
 
@@ -143,6 +144,12 @@ function review(request, actor, status, adminComment) {
 
 async function approve(actor, id, { adminComment } = {}) {
   const request = await findPending(id);
+
+  // Email account requests are applied by the mail-accounts service.
+  if (request.mailAccountId) {
+    await mailAccounts.applyAccountRequest(request);
+    return review(request, actor, 'approved', adminComment);
+  }
 
   if (RESOURCE_POLICIES[request.resourceType].reconfigures) {
     const provisioned = await repo.findProvisionedContainers(request.siteId, request.hostname, request.username);

@@ -1,5 +1,6 @@
 const svc = require('./service');
 const { serializeMailAccount, serializeSuppression } = require('./serializer');
+const { serializeResourceRequest } = require('../resource-requests/serializer');
 const { asyncHandler, ok, created, noContent } = require('../../middlewares/api');
 
 function sessionOf(req) {
@@ -65,6 +66,11 @@ const removeSuppression = asyncHandler(async (req, res) => {
   return noContent(res);
 });
 
+const requestChanges = asyncHandler(async (req, res) => {
+  const requests = await svc.requestChanges(sessionOf(req), req.validated.params.id, req.validated.body);
+  return created(res, requests.map(serializeResourceRequest));
+});
+
 module.exports = {
   list,
   listDomains,
@@ -75,4 +81,5 @@ module.exports = {
   remove,
   listSuppressions,
   removeSuppression,
+  requestChanges,
 };

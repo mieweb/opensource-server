@@ -1,9 +1,11 @@
-/** ResourceRequest row -> API JSON. `site` is included when it was loaded. */
+/** ResourceRequest row -> API JSON. `site` / `mailAccount` are included when
+ *  loaded; email account requests set mailAccountId instead of site/hostname. */
 function serializeResourceRequest(r) {
   const out = {
     id: r.id,
     siteId: r.siteId,
     hostname: r.hostname,
+    mailAccountId: r.mailAccountId ?? null,
     username: r.username,
     resourceType: r.resourceType,
     value: r.value,
@@ -16,6 +18,13 @@ function serializeResourceRequest(r) {
     updatedAt: r.updatedAt,
   };
   if (r.site) out.site = { id: r.site.id, name: r.site.name };
+  if (r.mailAccount) {
+    out.mailAccount = {
+      id: r.mailAccount.id,
+      localPart: r.mailAccount.localPart,
+      domain: r.mailAccount.domain ? { name: r.mailAccount.domain.name } : null,
+    };
+  }
   return out;
 }
 
