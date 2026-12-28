@@ -54,14 +54,19 @@ class Db {
    * address mail to it passes through (itself included); `delivery` is where
    * it lands (no further forwards, or kept as a copy). */
   async resolveRecipients(recipient) {
-    // MySQL infers the recursive column width from the anchor value, so widen
-    // it to the longest valid address; PostgreSQL infers text.
-    const anchor = this.dialect === 'mysql' ? 'CAST($1 AS CHAR(254))' : '$1';
+    // Pin both terms of the recursive CTE to one explicit type. MySQL infers
+    // the column width from the anchor value, so widen it to the longest valid
+    // address. PostgreSQL resolves an untyped $1 anchor to text while
+    // mail_forwards_v.destination is varchar, which fails with 42804
+    // ("type text in non-recursive term but type character varying overall").
+    const asAddress = this.dialect === 'mysql'
+      ? (expr) => `CAST(${expr} AS CHAR(254))`
+      : (expr) => `CAST(${expr} AS TEXT)`;
     const { rows } = await this.pool.query(
       `WITH RECURSIVE delivery_recipients(address) AS (
-        SELECT ${anchor}
+        SELECT ${asAddress('$1')}
         UNION
-        SELECT f.destination
+        SELECT ${asAddress('f.destination')}
         FROM mail_forwards_v f
         JOIN delivery_recipients r ON f.source = r.address
       )

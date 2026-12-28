@@ -30,7 +30,10 @@ test('resolveRecipients returns every traversed alias and the delivery targets',
   assert.match(query.sql, /THEN 1 ELSE 0 END AS delivery/);
   assert.doesNotMatch(query.sql, /WHERE NOT EXISTS/); // intermediate aliases are returned too
   assert.deepEqual(query.params, ['alias@example.com']);
-  assert.doesNotMatch(query.sql, /CAST/);
+  // PostgreSQL: untyped $1 would resolve to text while the view column is
+  // varchar (42804), so both CTE terms are pinned to text.
+  assert.match(query.sql, /SELECT CAST\(\$1 AS TEXT\)/);
+  assert.match(query.sql, /SELECT CAST\(f\.destination AS TEXT\)/);
 });
 
 test('resolveRecipients widens the recursive address column on MySQL', async () => {
@@ -46,6 +49,7 @@ test('resolveRecipients widens the recursive address column on MySQL', async () 
 
   await db.resolveRecipients('a@b.c');
   assert.match(query.sql, /SELECT CAST\(\$1 AS CHAR\(254\)\)/);
+  assert.match(query.sql, /SELECT CAST\(f\.destination AS CHAR\(254\)\)/);
 });
 
 test('isSuppressed checks every resolved recipient with bound parameters', async () => {
