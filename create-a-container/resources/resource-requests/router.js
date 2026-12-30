@@ -1,5 +1,7 @@
 /**
- * /api/v1/resource-requests — container resource requests.
+ * /api/v1/resource-requests — container and email account resource requests.
+ * Email account requests are filed via POST /api/v1/mail-accounts/:id/requests;
+ * approving one applies it through the mail-accounts service.
  *
  * GET  /                                     own requests (admins: all)
  * GET  /count                                pending-request count (badge)

@@ -90,6 +90,18 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.DATE,
       allowNull: true,
     },
+    sendLimitHourly: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      validate: { min: 1 },
+      comment: 'Max recipients per rolling hour; null = unlimited (mail_send_limits_v)',
+    },
+    sendLimitDaily: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      validate: { min: 1 },
+      comment: 'Max recipients per rolling 24 hours; null = unlimited (mail_send_limits_v)',
+    },
   }, {
     sequelize,
     modelName: 'MailAccount',
