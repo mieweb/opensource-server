@@ -39,6 +39,14 @@ const REQUESTABLE_FIELDS = {
 const fieldForResourceType = (resourceType) =>
   Object.keys(REQUESTABLE_FIELDS).find((field) => REQUESTABLE_FIELDS[field].resourceType === resourceType);
 
+function assertNoLoosening(account, body) {
+  const loosened = Object.keys(REQUESTABLE_FIELDS).find((field) =>
+    body[field] !== undefined && REQUESTABLE_FIELDS[field].loosens(account[field], body[field]));
+  if (loosened) {
+    throw new ApiError(403, 'approval_required', `Changing ${loosened} this way needs admin approval — submit a request`);
+  }
+}
+
 /** Non-admins get the baseline; admin-created accounts start unlimited. */
 function initialSendLimits(isAdmin) {
   return isAdmin
@@ -162,11 +170,8 @@ async function updateAccount(session, id, body) {
     throw new ApiError(403, 'admin_required', 'Only admins can change quota or transfer ownership');
   }
   if (!session.isAdmin) {
-    const loosened = Object.keys(REQUESTABLE_FIELDS).find((field) =>
-      body[field] !== undefined && REQUESTABLE_FIELDS[field].loosens(account[field], body[field]));
-    if (loosened) {
-      throw new ApiError(403, 'approval_required', `Changing ${loosened} this way needs admin approval — submit a request`);
-    }
+    // Fail fast on the snapshot; re-checked under the row lock in repo.update.
+    assertNoLoosening(account, body);
   }
 
   const fields = {};
@@ -188,6 +193,7 @@ async function updateAccount(session, id, body) {
   }
   const updated = await repo.update(account, fields, forwards, {
     expectedOwnerUidNumber: session.isAdmin ? undefined : user.uidNumber,
+    ...(session.isAdmin ? {} : { checkLocked: (locked) => assertNoLoosening(locked, body) }),
   });
   if (!updated) throw new ApiError(404, 'not_found', 'Mail account not found');
   return updated;
@@ -237,40 +243,56 @@ async function removeSuppression(session, id, suppressionId) {
  * File a ResourceRequest per requestable field given (owner or admin), using
  * the PATCH field names. Auto-approved and applied immediately for admins or
  * when the change tightens the setting; otherwise pending until an admin
- * approves it on the Resource Requests page (see applyAccountRequest).
+ * approves it on the Resource Requests page (see approveAccountRequest).
  */
 async function requestChanges(session, id, { comment, ...changes }) {
   const user = await requireUser(session);
   const account = await loadAccountFor(session, id, user);
   const now = new Date();
-  const requests = [];
-  const appliedFields = {};
-  for (const [field, { resourceType, loosens, toValue = (v) => v }] of Object.entries(REQUESTABLE_FIELDS)) {
-    const next = changes[field];
-    if (next === undefined) continue;
-    const autoApprove = session.isAdmin || !loosens(account[field], next);
-    if (autoApprove) appliedFields[field] = next;
-    requests.push({
-      username: user.uid,
-      resourceType,
-      value: toValue(next),
-      comment: comment || null,
-      status: autoApprove ? 'approved' : 'pending',
-      reviewedBy: autoApprove ? (session.isAdmin ? user.uid : 'system') : null,
-      reviewedAt: autoApprove ? now : null,
-    });
-  }
-  return repo.createAccountRequests(account, requests, appliedFields);
+  // Evaluated against the locked row so a concurrent change (ownership
+  // transfer, admin lowering a limit) cannot be overwritten by a stale value.
+  const plan = (locked) => {
+    const requests = [];
+    const appliedFields = {};
+    for (const [field, { resourceType, loosens, toValue = (v) => v }] of Object.entries(REQUESTABLE_FIELDS)) {
+      const next = changes[field];
+      if (next === undefined) continue;
+      const autoApprove = session.isAdmin || !loosens(locked[field], next);
+      if (autoApprove) appliedFields[field] = next;
+      requests.push({
+        username: user.uid,
+        resourceType,
+        value: toValue(next),
+        comment: comment || null,
+        status: autoApprove ? 'approved' : 'pending',
+        reviewedBy: autoApprove ? (session.isAdmin ? user.uid : 'system') : null,
+        reviewedAt: autoApprove ? now : null,
+      });
+    }
+    return { requests, appliedFields };
+  };
+  const rows = await repo.createAccountRequests(account, plan, {
+    expectedOwnerUidNumber: session.isAdmin ? undefined : user.uidNumber,
+  });
+  if (!rows) throw new ApiError(404, 'not_found', 'Mail account not found');
+  return rows;
 }
 
-/** Apply an approved mail-account ResourceRequest to its account. */
-async function applyAccountRequest(request) {
+/** Approve a pending mail-account ResourceRequest and apply it to its account
+ *  atomically (see repo.approveAccountRequest). */
+async function approveAccountRequest(request, review) {
   const field = fieldForResourceType(request.resourceType);
   if (!field) throw new ApiError(422, 'invalid_request', 'Not an email account request');
   const { fromValue = (v) => v } = REQUESTABLE_FIELDS[field];
-  if (!(await repo.setAccountField(request.mailAccountId, field, fromValue(request.value)))) {
+  const result = await repo.approveAccountRequest(request.id, field, fromValue, review);
+  if (result.error === 'not_found') throw new ApiError(404, 'not_found', 'Request not found');
+  if (result.error === 'already_reviewed') {
+    throw new ApiError(409, 'already_reviewed', 'Request has already been reviewed');
+  }
+  if (result.error === 'mail_account_not_found') {
     throw new ApiError(422, 'mail_account_not_found', 'The email account no longer exists: cannot apply the request.');
   }
+  return result.request;
 }
 
 module.exports = {
@@ -284,5 +306,5 @@ module.exports = {
   listSuppressions,
   removeSuppression,
   requestChanges,
-  applyAccountRequest,
+  approveAccountRequest,
 };

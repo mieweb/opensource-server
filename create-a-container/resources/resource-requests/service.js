@@ -145,10 +145,14 @@ function review(request, actor, status, adminComment) {
 async function approve(actor, id, { adminComment } = {}) {
   const request = await findPending(id);
 
-  // Email account requests are applied by the mail-accounts service.
+  // Email account requests are applied by the mail-accounts service, in the
+  // same transaction that marks them approved.
   if (request.mailAccountId) {
-    await mailAccounts.applyAccountRequest(request);
-    return review(request, actor, 'approved', adminComment);
+    return mailAccounts.approveAccountRequest(request, {
+      reviewedBy: actor.username,
+      reviewedAt: new Date(),
+      adminComment: adminComment || null,
+    });
   }
 
   if (RESOURCE_POLICIES[request.resourceType].reconfigures) {
