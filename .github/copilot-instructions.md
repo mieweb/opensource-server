@@ -22,6 +22,13 @@
 ### ⚛️ React Components
 - **One component per file**: Every React component lives in its own file named after the component (e.g. `MultiSelect.tsx`). No inline helper components inside another component's file — extract them.
 
+### 🧬 Don't Mix MIME Types
+- **One content type per file**: A source file holds its own language only. Never embed another format in a string literal: no HTML pages or fragments, email bodies, CSS, shell scripts, or multi-line SQL, XML, YAML or JSON documents inside JavaScript, TypeScript or Python.
+- **Use a file of the right type**: Server-rendered pages and emails are template files (EJS in `create-a-container/views/`, rendered with `ejs.renderFile` as in `routers/unsubscribe.js`); scripts, stylesheets, queries and config documents get their own `.sh`, `.css`, `.sql`, `.yaml` files, loaded or rendered at runtime.
+- **Logic stays in code, markup stays in templates**: Code picks the template and passes plain data; the template decides wording and markup. Don't assemble markup with string concatenation or template literals, and don't pass pre-rendered HTML into a template.
+- **Allowed inline**: single values such as a header value, a log message, an error message, a URL, or a one-line query built by a query builder.
+- **Existing violations**: Don't copy them. Converting one is welcome but not required when you're working nearby.
+
 ### 🔄 Refactoring Guidelines
 - **Continuous improvement**: Refactor as you work, not as a separate task
 - **Safe refactoring**: Always run tests before and after refactoring
@@ -106,6 +113,7 @@
 - [ ] **KISS**: Simplest solution that works?
 - [ ] **Naming**: Self-documenting function/variable names?
 - [ ] **Size**: Functions small and focused?
+- [ ] **MIME types**: No HTML, CSS, scripts or other documents embedded in code strings?
 - [ ] **Dead Code**: Removed or archived appropriately?
 - [ ] **Accessibility**: ARIA labels and semantic HTML implemented?
 - [ ] **I18N**: User-facing text externalized for translation?
