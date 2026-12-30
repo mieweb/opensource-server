@@ -66,7 +66,7 @@ describe('/api/v1/oauth-grants', () => {
       clientName: 'Alice Client',
       registrationType: 'dynamic',
       redirectHosts: ['http://127.0.0.1:33418'],
-      scope: 'manager',
+      scope: 'full_access',
       user: 'alice',
     });
     expect(res.body.data[0].lastUsedAt).toBeNull();

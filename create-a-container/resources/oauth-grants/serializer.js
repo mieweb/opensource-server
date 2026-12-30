@@ -1,3 +1,5 @@
+const { SCOPE } = require('../oauth/service/policy');
+
 /** Where a client sends users back to: scheme + host of each redirect URI, deduplicated. */
 function redirectHosts(uris = []) {
   const hosts = new Set();
@@ -21,7 +23,7 @@ function serializeOAuthGrant(g) {
     clientName: meta.clientName || g.clientId,
     registrationType: meta.registrationType || 'dynamic',
     redirectHosts: redirectHosts(meta.redirectUris),
-    scope: g.payload?.openid?.scope || 'manager',
+    scope: g.payload?.openid?.scope || SCOPE,
     user: g.accountId,
     lastUsedAt: g.lastUsedAt,
     createdAt: g.createdAt,
