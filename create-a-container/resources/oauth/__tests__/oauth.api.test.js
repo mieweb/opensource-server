@@ -62,13 +62,14 @@ describe('OAuth authorization server', () => {
       });
       expect(res.body.grant_types_supported).toEqual(expect.arrayContaining(['authorization_code', 'refresh_token']));
       expect(res.body.grant_types_supported).not.toContain('implicit');
-      expect(res.body.scopes_supported).toContain('manager');
+      // Only full_access: openid isn't advertised until OpenID Connect is implemented.
+      expect(res.body.scopes_supported).toEqual(['full_access']);
     });
 
-    test('OpenID discovery is served at the root too', async () => {
+    test('no OpenID discovery: this is not an OpenID provider', async () => {
       const res = await withPublic(request(base).get('/.well-known/openid-configuration'));
-      expect(res.status).toBe(200);
-      expect(res.body.issuer).toBe(PUBLIC_ORIGIN);
+      expect(res.status).toBe(404);
+      expect(res.type).toBe('application/json');
     });
 
     test.each([
@@ -159,7 +160,7 @@ describe('OAuth authorization server', () => {
 
     test('missing PKCE redirects back with invalid_request, state and iss', async () => {
       const params = new URLSearchParams({
-        response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT_URI, state: 'xyz', scope: 'manager',
+        response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT_URI, state: 'xyz', scope: 'full_access',
       });
       const res = await withPublic(request(base).get(`/oauth/authorize?${params}`).set(...REMOTE));
       expect(res.status).toBe(303);
@@ -362,7 +363,7 @@ describe('OAuth authorization server', () => {
       const res = await exchangeCode(base, client, { code, verifier, extra: { resource } });
       expect(res.status).toBe(200);
       expect(res.headers['cache-control']).toBe('no-store');
-      expect(res.body).toMatchObject({ token_type: 'Bearer', expires_in: 3600, scope: 'manager' });
+      expect(res.body).toMatchObject({ token_type: 'Bearer', expires_in: 3600, scope: 'full_access' });
       expect(res.body.refresh_token).toEqual(expect.any(String));
 
       const rows = await OAuthPayload.findAll({ where: { model: ['AccessToken', 'RefreshToken'] } });
@@ -370,6 +371,36 @@ describe('OAuth authorization server', () => {
         expect(row.id).toMatch(/^[0-9a-f]{64}$/);
         expect(JSON.stringify(row.payload)).not.toContain(res.body.access_token);
       }
+    });
+
+    test.each([
+      ['no scope', undefined],
+      ['an empty scope', ''],
+      ['offline_access (ignored)', 'full_access offline_access'],
+    ])('%s -> full_access', async (_label, scope) => {
+      const { code, verifier } = await authorize(agent, base, client, { extra: { scope } });
+      const res = await exchangeCode(base, client, { code, verifier });
+      expect(res.status).toBe(200);
+      expect(res.body.scope).toBe('full_access');
+      expect(res.body.id_token).toBeUndefined();
+    });
+
+    test.each([
+      ['an unknown scope', 'containers:read'],
+      ['openid (not an OpenID provider)', 'openid'],
+      ['an unknown scope next to full_access', 'full_access containers:read'],
+    ])('%s -> invalid_scope at the redirect URI, before sign-in or consent', async (_label, scope) => {
+      const { challenge } = pkcePair();
+      const signedOut = request.agent(base);
+      const loc = await startAuthorization(signedOut, base, client, { challenge, state: 'sc-1', extra: { scope } });
+      expect(loc).toBeInstanceOf(URL);
+      expect(`${loc.origin}${loc.pathname}`).toBe(REDIRECT_URI);
+      expect(loc.searchParams.get('error')).toBe('invalid_scope');
+      // Ours, or the provider's own refusal of openid (no client may request it).
+      expect(loc.searchParams.get('error_description')).toMatch(/^Unsupported scope |requested scope is not allowed/);
+      expect(loc.searchParams.get('state')).toBe('sc-1');
+      expect(loc.searchParams.get('iss')).toBe(base);
+      expect(loc.searchParams.get('code')).toBeNull();
     });
 
     test('a resource that was not authorized -> invalid_target', async () => {

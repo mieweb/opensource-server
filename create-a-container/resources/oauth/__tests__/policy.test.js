@@ -1,4 +1,4 @@
-const { redirectUriProblem, isManagerResource, checkRegistration } = require('../service/policy');
+const { redirectUriProblem, isManagerResource, checkRegistration, scopeOrDefault, unsupportedScopeProblem } = require('../service/policy');
 
 describe('redirectUriProblem', () => {
   test.each([
@@ -59,5 +59,27 @@ describe('checkRegistration', () => {
     [{ ...ok, token_endpoint_auth_method: 'private_key_jwt' }, 'invalid_client_metadata'],
   ])('rejects %j with %s', (meta, code) => {
     expect(() => checkRegistration(meta)).toThrow(expect.objectContaining({ code }));
+  });
+});
+
+describe('scopes', () => {
+  test.each([[undefined], [''], ['  ']])('no scope (%j) gets the default, full_access', (requested) => {
+    expect(scopeOrDefault(requested)).toBe('full_access');
+    expect(unsupportedScopeProblem(requested)).toBeNull();
+  });
+
+  test('full_access is accepted; offline_access is accepted and ignored', () => {
+    expect(unsupportedScopeProblem('full_access')).toBeNull();
+    expect(unsupportedScopeProblem('full_access full_access')).toBeNull();
+    expect(unsupportedScopeProblem('full_access offline_access')).toBeNull();
+  });
+
+  test.each([
+    ['openid'],
+    ['containers:read'],
+    ['full_access containers:read'],
+    ['openid full_access'],
+  ])('%j names a scope we do not grant: refused, never widened', (requested) => {
+    expect(unsupportedScopeProblem(requested)).toMatch(/^Unsupported scope /);
   });
 });

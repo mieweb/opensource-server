@@ -43,10 +43,13 @@ function authorizeUrl(client, { challenge, state = 'st-123', redirectUri = REDIR
     redirect_uri: redirectUri,
     code_challenge: challenge,
     code_challenge_method: 'S256',
-    scope: 'manager',
-    state,
-    ...extra,
+    scope: 'full_access',
   });
+  // `extra` overrides; an undefined value leaves the parameter out.
+  for (const [k, v] of Object.entries({ state, ...extra })) {
+    if (v === undefined) params.delete(k);
+    else params.set(k, v);
+  }
   return `/oauth/authorize?${params.toString()}`;
 }
 

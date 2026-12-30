@@ -4,6 +4,7 @@
  * controller adds what's specific to the manager:
  *
  *   - registration policy before the provider sees /oauth/register;
+ *   - a missing scope defaulted, and scopes we don't grant refused (policy.js);
  *   - hashed client secrets at /oauth/token and /oauth/revoke;
  *   - the interaction (sign-in check + consent page) at /oauth/interaction,
  *     which ties the provider to the manager's own session;
@@ -105,6 +106,25 @@ function createController(getProvider) {
     return next();
   });
 
+  /**
+   * /oauth/authorize: a request without `scope` gets the default
+   * (policy.scopeOrDefault). Unsupported scopes are refused later, in the
+   * interaction, where the error can go to the validated redirect URI. GET
+   * carries the scope in the query; the provider takes its mount path from
+   * originalUrl, so that's rewritten too.
+   */
+  function normalizeScope(req, res, next) {
+    if (req.method === 'GET') {
+      const url = new URL(req.url, 'http://relative.invalid');
+      url.searchParams.set('scope', svc.policy.scopeOrDefault(url.searchParams.get('scope')));
+      req.url = `${url.pathname}${url.search}`;
+      req.originalUrl = `${req.baseUrl}${req.url}`;
+    } else if (req.body && typeof req.body === 'object') {
+      req.body.scope = svc.policy.scopeOrDefault(req.body.scope);
+    }
+    return next();
+  }
+
   // --- interaction (browser) ---------------------------------------------------------------
   async function details(req, res) {
     try {
@@ -124,6 +144,14 @@ function createController(getProvider) {
     // Already answered (a repeated GET, e.g. the SPA navigating twice after
     // sign-in): carry on to where the provider resumes.
     if (d.result) return res.redirect(303, d.returnTo);
+    // Fail closed on scopes we don't grant, before sign-in or consent. The
+    // provider sends invalid_scope to the client's validated redirect URI,
+    // with state and iss.
+    const scopeProblem = svc.policy.unsupportedScopeProblem(d.params.scope);
+    if (scopeProblem) {
+      return providerFor(req).interactionFinished(req, res,
+        { error: 'invalid_scope', error_description: scopeProblem }, { mergeWithLastSubmission: false });
+    }
     if (!req.session?.user) return res.redirect(302, loginRedirectUrl(req.originalUrl));
 
     const p = providerFor(req);
@@ -196,6 +224,7 @@ function createController(getProvider) {
     rootDiscovery,
     checkRegistration,
     hashClientSecret,
+    normalizeScope,
     interactionGet,
     interactionPost,
     rateLimited,

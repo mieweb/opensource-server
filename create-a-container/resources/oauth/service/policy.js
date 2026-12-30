@@ -6,11 +6,24 @@
 const { ApiError } = require('../../../middlewares/api');
 
 /**
- * The single scope. Tokens act as the user with the user's full permissions,
- * exactly like an API key; admin status is derived from group membership on
- * every request, never baked into the token.
+ * The single scope (GitHub-style name): everything the user can do. Tokens
+ * act as the user with the user's full permissions, exactly like an API key;
+ * admin status is derived from group membership on every request, never baked
+ * into the token. Finer scopes (e.g. read-only) are a follow-up.
  */
-const SCOPE = 'manager';
+const SCOPE = 'full_access';
+/**
+ * Every scope this server grants. `openid` is not one: there are no ID tokens
+ * yet, so it's hidden (provider.js hideOpenId). Adding OpenID Connect, and
+ * finer scopes such as containers:read, is a follow-up.
+ */
+const SUPPORTED_SCOPES = [SCOPE];
+/**
+ * Accepted and ignored. `offline_access` asks for a refresh token, which is
+ * issued by grant type anyway (oidc-provider drops it from authorization
+ * requests itself).
+ */
+const IGNORED_SCOPES = ['offline_access'];
 
 const ACCESS_TOKEN_TTL_SEC = 60 * 60; // 1 h
 const REFRESH_TOKEN_TTL_SEC = 30 * 24 * 60 * 60; // 30 d, renewed on every rotation
@@ -27,6 +40,28 @@ const FORBIDDEN_SCHEMES = new Set([
   'ws:', 'wss:', 'ftp:', 'mailto:', 'tel:', 'sms:',
 ]);
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
+
+/**
+ * RFC 6749 §3.3: a request without `scope` is handled with this documented
+ * default (MCP clients may omit it).
+ */
+function scopeOrDefault(requested) {
+  return String(requested ?? '').trim() || SCOPE;
+}
+
+/**
+ * Fail closed: why a request naming any scope we don't grant (openid, a
+ * future containers:read, ...) is refused with
+ * invalid_scope, or null when it's acceptable. Unknown scopes are never
+ * dropped or widened to full_access: a client asking for less must not get
+ * more.
+ */
+function unsupportedScopeProblem(requested) {
+  const unsupported = scopeOrDefault(requested).split(/\s+/)
+    .filter((s) => !SUPPORTED_SCOPES.includes(s) && !IGNORED_SCOPES.includes(s));
+  if (!unsupported.length) return null;
+  return `Unsupported scope ${unsupported.map((s) => JSON.stringify(s)).join(', ')}; this server grants ${SUPPORTED_SCOPES.join(' ')}`;
+}
 
 /** Thrown for OAuth protocol errors; rendered as `{ error, error_description }`. */
 function oauthError(code, description, status = 400) {
@@ -112,6 +147,9 @@ function checkRegistration(meta) {
 
 module.exports = {
   SCOPE,
+  SUPPORTED_SCOPES,
+  scopeOrDefault,
+  unsupportedScopeProblem,
   ACCESS_TOKEN_TTL_SEC,
   REFRESH_TOKEN_TTL_SEC,
   CODE_TTL_SEC,

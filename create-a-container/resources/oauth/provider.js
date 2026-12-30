@@ -16,6 +16,7 @@ const { SequelizeAdapter } = require('./adapter');
 const { setPage } = require('./views');
 const { User } = require('../../models');
 const {
+  SUPPORTED_SCOPES,
   SCOPE,
   ACCESS_TOKEN_TTL_SEC,
   REFRESH_TOKEN_TTL_SEC,
@@ -47,13 +48,31 @@ async function renderError(ctx, out) {
   });
 }
 
+/**
+ * Not an OpenID provider yet: no ID tokens (and no persistent signing keys,
+ * userinfo or scope enforcement for them). The library can't drop `openid`,
+ * so it's removed from the discovery document, requests naming it are
+ * refused (policy.unsupportedScopeProblem), and
+ * /.well-known/openid-configuration is a 404 (router.js). Supporting OpenID
+ * Connect is a follow-up: remove this then.
+ */
+async function hideOpenId(ctx, next) {
+  await next();
+  if (ctx.oidc?.route === 'discovery' && Array.isArray(ctx.body?.scopes_supported)) {
+    ctx.body.scopes_supported = ctx.body.scopes_supported.filter((s) => s !== 'openid');
+  }
+}
+
 /** Provider configuration for one origin. */
 function baseConfiguration(origin, { cookieKeys }) {
   return {
     adapter: (model) => new SequelizeAdapter(model),
     jwks: getJwks(),
     cookies: { keys: cookieKeys },
-    scopes: [SCOPE],
+    scopes: SUPPORTED_SCOPES,
+    // oidc-provider always has the `openid` scope (it requires this claim);
+    // hideOpenId keeps it out of discovery; requests naming it are refused
+    // (policy.unsupportedScopeProblem).
     claims: { openid: ['sub'] },
     responseTypes: ['code'],
     pkce: { required: () => true },
@@ -146,6 +165,7 @@ function createProviderRegistry({ cookieKeys }) {
     if (!provider) {
       provider = new Provider(origin, baseConfiguration(origin, { cookieKeys }));
       provider.proxy = true;
+      provider.use(hideOpenId);
       providers.set(origin, provider);
     }
     return provider;

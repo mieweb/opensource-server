@@ -29,7 +29,10 @@ function createOAuthRouters({ cookieKeys }) {
   const wellKnownRouter = express.Router();
   wellKnownRouter.get('/oauth-protected-resource', ctrl.protectedResource(''));
   wellKnownRouter.get('/oauth-protected-resource/mcp', ctrl.protectedResource('/mcp'));
-  wellKnownRouter.all(['/oauth-authorization-server', '/openid-configuration'], ctrl.rootDiscovery);
+  wellKnownRouter.all('/oauth-authorization-server', ctrl.rootDiscovery);
+  // Not an OpenID provider yet (see hideOpenId in provider.js; OpenID Connect
+  // is a follow-up): a plain 404 rather than the SPA's HTML.
+  wellKnownRouter.all('/openid-configuration', (req, res) => res.status(404).json({ error: 'not_found' }));
 
   const providerRouter = express.Router();
   const limit = (windowMs, max) => rateLimit({ windowMs, max, onLimit: ctrl.rateLimited });
@@ -38,6 +41,8 @@ function createOAuthRouters({ cookieKeys }) {
   // Leave the browser interaction to interactionRouter (mounted later).
   providerRouter.use('/interaction', (req, res, next) => next('router'));
   providerRouter.post('/register', limit(10 * MINUTE, 20), express.json({ limit: '16kb' }), ctrl.checkRegistration);
+  providerRouter.get('/authorize', ctrl.normalizeScope);
+  providerRouter.post('/authorize', ...body, ctrl.normalizeScope);
   providerRouter.post(['/token', '/revoke'], tokenLimit, ...body, ctrl.hashClientSecret);
   providerRouter.use(ctrl.oauthErrorHandler);
   providerRouter.use(ctrl.provider);
