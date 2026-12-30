@@ -9,7 +9,9 @@ const test = require('node:test');
 const assert = require('node:assert');
 const crypto = require('crypto');
 
-const { parseAddress, rcptDecision, unsubscribeHeaders, isUnsubscribeHeader } = require('../src/filter');
+const {
+  DAY_MS, HOUR_MS, parseAddress, rcptDecision, sendLimitDecision, unsubscribeHeaders, isUnsubscribeHeader,
+} = require('../src/filter');
 const { verifyUnsubscribeToken } = require('../src/unsubscribe-token');
 
 const key = { kid: 'a1b2c3d4', secret: crypto.randomBytes(32).toString('base64'), active: true };
@@ -142,4 +144,56 @@ test('isUnsubscribeHeader matches both owned header names, case-insensitive', ()
   assert.ok(isUnsubscribeHeader('List-Unsubscribe'));
   assert.ok(isUnsubscribeHeader('list-unsubscribe-post'));
   assert.ok(!isUnsubscribeHeader('List-Id'));
+});
+
+/** A db whose sender has the given limits and recipients already sent. */
+function usageDb(usage) {
+  const calls = [];
+  return {
+    calls,
+    async getSendUsage(sender, windows) {
+      calls.push({ sender, windows });
+      return usage && { accountId: 'acc-1', ...usage };
+    },
+  };
+}
+
+test('sendLimitDecision continues under both limits and returns the account to record', async () => {
+  const db = usageDb({ hourlyLimit: 10, dailyLimit: 100, lastHour: 9, lastDay: 50 });
+  const now = new Date('2026-12-15T12:00:00Z');
+  const decision = await sendLimitDecision(db, 'app@example.com', 0, now);
+  assert.deepEqual(decision, { action: 'continue', accountId: 'acc-1' });
+  assert.equal(db.calls[0].windows.hourSince.getTime(), now.getTime() - HOUR_MS);
+  assert.equal(db.calls[0].windows.daySince.getTime(), now.getTime() - DAY_MS);
+});
+
+test('sendLimitDecision defers the recipient that would exceed the hourly limit', async () => {
+  const db = usageDb({ hourlyLimit: 10, dailyLimit: 100, lastHour: 8, lastDay: 8 });
+  // Two recipients already in flight (not yet recorded): 8 + 2 + 1 > 10.
+  const decision = await sendLimitDecision(db, 'app@example.com', 2);
+  assert.equal(decision.action, 'tempfail');
+  assert.equal(decision.message, '4.7.1 Hourly sending limit reached (10 recipients per hour); try again later');
+});
+
+test('sendLimitDecision defers when the daily limit is reached', async () => {
+  const db = usageDb({ hourlyLimit: 10, dailyLimit: 100, lastHour: 0, lastDay: 100 });
+  const decision = await sendLimitDecision(db, 'app@example.com', 0);
+  assert.equal(decision.action, 'tempfail');
+  assert.match(decision.message, /^4\.7\.1 Daily sending limit reached \(100 recipients per 24 hours\)/);
+});
+
+test('sendLimitDecision treats null limits as unlimited', async () => {
+  const db = usageDb({ hourlyLimit: null, dailyLimit: null, lastHour: 5000, lastDay: 90000 });
+  assert.deepEqual(await sendLimitDecision(db, 'app@example.com', 500), { action: 'continue', accountId: 'acc-1' });
+});
+
+test('sendLimitDecision lets unmanaged senders through without accounting', async () => {
+  assert.deepEqual(await sendLimitDecision(usageDb(null), 'ghost@example.com', 0), { action: 'continue' });
+});
+
+test('sendLimitDecision DEFERS on DB failure (fail closed)', async () => {
+  const broken = { async getSendUsage() { throw Object.assign(new Error('down'), { code: 'ECONNREFUSED' }); } };
+  const decision = await sendLimitDecision(broken, 'app@example.com', 0);
+  assert.equal(decision.action, 'tempfail');
+  assert.match(decision.message, /^4\.3\.0 /);
 });
