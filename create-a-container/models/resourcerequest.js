@@ -18,7 +18,8 @@ const VALID_RESOURCE_TYPES = Object.keys(RESOURCE_DEFAULTS);
 
 // Email account requests target a MailAccount (mailAccountId) instead of a
 // container (siteId + hostname); approval writes the value to the account.
-// mail_unsubscribe stores unsubscribe headers as 1 (on) / 0 (off).
+// mail_unsubscribe stores unsubscribe headers as 1 (on) / 0 (off);
+// mail_hourly/mail_daily store "unlimited" as 0 (limits are otherwise >= 1).
 const MAIL_RESOURCE_TYPES = ['mail_hourly', 'mail_daily', 'mail_unsubscribe'];
 
 module.exports = (sequelize, DataTypes) => {
@@ -125,6 +126,17 @@ module.exports = (sequelize, DataTypes) => {
       modelName: 'ResourceRequest',
       tableName: 'ResourceRequests',
       timestamps: true,
+      validate: {
+        // Exactly one target, matched to the type: container requests need
+        // siteId + hostname, email requests need mailAccountId.
+        oneTarget() {
+          const mail = MAIL_RESOURCE_TYPES.includes(this.resourceType);
+          const container = this.siteId != null && this.hostname != null;
+          if (mail ? (!this.mailAccountId || container) : (!container || this.mailAccountId)) {
+            throw new Error('Container requests need siteId + hostname; email requests need mailAccountId');
+          }
+        },
+      },
     },
   );
 

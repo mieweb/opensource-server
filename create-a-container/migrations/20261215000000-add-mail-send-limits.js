@@ -5,13 +5,13 @@
  *
  *   MailAccounts.sendLimitHourly / sendLimitDaily
  *                       max recipients per rolling hour / 24 hours; null =
- *                       unlimited. Accounts owned by non-admins are
- *                       backfilled to the 10/100 baseline (who created an
- *                       existing account is not recorded, only its owner).
+ *                       unlimited. Every existing account is backfilled to
+ *                       the 10/100 baseline; anything above it is recorded as
+ *                       a ResourceRequest (auto-approved for admins).
  *   mail_send_limits_v  sender, account_id, hourly_limit, daily_limit for
  *                       can-send accounts (opensource-mail-helper checks it at
  *                       RCPT on the submission ports)
- *   mail_send_events    account_id, recipients, sent_at — one row per accepted
+ *   mail_send_events    id, account_id, recipients, sent_at — one row per accepted
  *                       submission, written and pruned (>24 h) by
  *                       opensource-mail-helper; the only table the
  *                       mail_postfix role can write
@@ -51,10 +51,7 @@ function backfillSql(dialect) {
   const { q } = quoting(dialect);
   return (
     `UPDATE ${q('MailAccounts')} SET ${q('sendLimitHourly')} = ${BASELINE.hourly}, ` +
-    `${q('sendLimitDaily')} = ${BASELINE.daily} ` +
-    `WHERE ${q('uidNumber')} NOT IN (` +
-    `SELECT ug.${q('uidNumber')} FROM ${q('UserGroups')} ug ` +
-    `JOIN ${q('Groups')} g ON g.${q('gidNumber')} = ug.${q('gidNumber')} WHERE g.${q('isAdmin')})`
+    `${q('sendLimitDaily')} = ${BASELINE.daily}`
   );
 }
 
@@ -64,6 +61,7 @@ function grantSql(queryInterface) {
     return [
       'GRANT SELECT ON mail_send_limits_v TO mail_postfix',
       'GRANT SELECT, INSERT, DELETE ON mail_send_events TO mail_postfix',
+      'GRANT USAGE ON SEQUENCE "mail_send_events_id_seq" TO mail_postfix',
     ];
   }
   if (dialect === 'mysql' || dialect === 'mariadb') {
@@ -99,6 +97,7 @@ module.exports = {
     await queryInterface.sequelize.query(sendLimitsViewSql(dialect));
 
     await queryInterface.createTable('mail_send_events', {
+      id: { type: Sequelize.INTEGER, autoIncrement: true, primaryKey: true, allowNull: false },
       account_id: { type: Sequelize.UUID, allowNull: false },
       recipients: { type: Sequelize.INTEGER, allowNull: false },
       sent_at: { type: Sequelize.DATE, allowNull: false },

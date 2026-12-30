@@ -554,8 +554,8 @@ components:
         unsubscribeHeaders: { type: boolean, description: 'Add RFC 8058 List-Unsubscribe headers to submitted mail' }
         forwards: { type: array, items: { type: string, format: email }, maxItems: 5, description: 'Addresses that receive a copy of inbound mail (sorted)' }
         forwardKeepCopy: { type: boolean, description: 'With forwards set, also deliver to this mailbox' }
-        sendLimitHourly: { type: integer, nullable: true, description: 'Max recipients per rolling hour; null = unlimited. Non-admin-created accounts start at 10.' }
-        sendLimitDaily: { type: integer, nullable: true, description: 'Max recipients per rolling 24 hours; null = unlimited. Non-admin-created accounts start at 100.' }
+        sendLimitHourly: { type: integer, nullable: true, description: 'Max recipients per rolling hour; null = unlimited. Every account starts at 10; more is a ResourceRequest.' }
+        sendLimitDaily: { type: integer, nullable: true, description: 'Max recipients per rolling 24 hours; null = unlimited. Every account starts at 100; more is a ResourceRequest.' }
         lastRotatedAt: { type: string, format: date-time, nullable: true }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -615,7 +615,7 @@ components:
           anyOf:
             - { $ref: '#/components/schemas/ResourceType' }
             - { type: string, enum: [mail_hourly, mail_daily, mail_unsubscribe], description: 'Email account requests (mailAccountId set)' }
-        value: { type: integer, minimum: 0, description: 'Container types: see ResourceValue. mail_hourly/mail_daily in recipients per hour/day; mail_unsubscribe 1 = headers on, 0 = off.' }
+        value: { type: integer, minimum: 0, description: 'Container types: see ResourceValue. mail_hourly/mail_daily in recipients per hour/day, 0 = unlimited; mail_unsubscribe 1 = headers on, 0 = off.' }
         status: { type: string, enum: [pending, approved, denied] }
         comment: { type: string, nullable: true }
         adminComment: { type: string, nullable: true }
@@ -2118,8 +2118,8 @@ paths:
                 forwards: { type: array, items: { type: string, format: email }, maxItems: 5, description: 'Replaces the forwarding set; [] removes forwarding. Cleared on ownership transfer unless given.' }
                 forwardKeepCopy: { type: boolean, description: 'With forwards set, also deliver to this mailbox (default true)' }
                 quotaMb: { type: integer, description: Admin-only }
-                sendLimitHourly: { type: integer, minimum: 1, nullable: true, description: 'null = unlimited. Owners can only lower it; raising is a request.' }
-                sendLimitDaily: { type: integer, minimum: 1, nullable: true, description: 'null = unlimited. Owners can only lower it; raising is a request.' }
+                sendLimitHourly: { type: integer, minimum: 1, nullable: true, description: 'null = unlimited. Owners can lower it or raise it up to the default (10); more is a request. Every change is recorded as an approved ResourceRequest.' }
+                sendLimitDaily: { type: integer, minimum: 1, nullable: true, description: 'null = unlimited. Owners can lower it or raise it up to the default (100); more is a request. Every change is recorded as an approved ResourceRequest.' }
                 username: { type: string, description: 'Admin-only ownership transfer — target username' }
       responses:
         '200':
@@ -2159,7 +2159,7 @@ paths:
       description: >-
         Files one ResourceRequest per field given (`mail_hourly`, `mail_daily`, `mail_unsubscribe`),
         reviewed on the resource-requests endpoints. Auto-approved and applied immediately for admins,
-        or when the change tightens the setting (lowering or adding a limit, turning headers on);
+        or when the change tightens the setting (lowering or adding a limit, raising up to the default, turning headers on);
         otherwise `pending`.
       requestBody:
         required: true
@@ -2169,8 +2169,8 @@ paths:
               type: object
               description: At least one of sendLimitHourly, sendLimitDaily, unsubscribeHeaders.
               properties:
-                sendLimitHourly: { type: integer, minimum: 1, maximum: 1000000, description: Recipients per rolling hour }
-                sendLimitDaily: { type: integer, minimum: 1, maximum: 1000000, description: Recipients per rolling 24 hours }
+                sendLimitHourly: { type: integer, minimum: 1, maximum: 1000000, nullable: true, description: 'Recipients per rolling hour; null = unlimited (stored on the request as 0)' }
+                sendLimitDaily: { type: integer, minimum: 1, maximum: 1000000, nullable: true, description: 'Recipients per rolling 24 hours; null = unlimited (stored on the request as 0)' }
                 unsubscribeHeaders: { type: boolean, description: 'false requests turning RFC 8058 unsubscribe headers off' }
                 comment: { type: string, maxLength: 1000, nullable: true }
       responses:

@@ -37,5 +37,7 @@ export function formatResourceValue(type: string, value: number): string {
   }
   if (type === 'rootfs') return `${value}GB`;
   if (type === 'idleTime') return formatIdleTime(value);
+  // Email send-limit requests store "unlimited" as 0.
+  if ((type === 'mail_hourly' || type === 'mail_daily') && value === 0) return 'Unlimited';
   return `${value}`;
 }

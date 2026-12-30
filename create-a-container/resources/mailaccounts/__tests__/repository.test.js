@@ -128,15 +128,31 @@ describe('createAccountRequests', () => {
   });
 });
 
-describe('update checkLocked', () => {
-  test('a throwing check aborts before writing', async () => {
+describe('update planLocked', () => {
+  test('a throwing plan aborts before writing', async () => {
     const locked = { id: 'account-id', uidNumber: 1, update: jest.fn() };
     MailAccount.findByPk.mockResolvedValueOnce(locked);
-    const checkLocked = jest.fn(() => { throw new Error('approval_required'); });
-    await expect(repo.update({ id: 'account-id' }, { sendLimitDaily: 500 }, undefined, { checkLocked }))
+    const planLocked = jest.fn(() => { throw new Error('approval_required'); });
+    await expect(repo.update({ id: 'account-id' }, {}, undefined, { planLocked }))
       .rejects.toThrow('approval_required');
-    expect(checkLocked).toHaveBeenCalledWith(locked);
+    expect(planLocked).toHaveBeenCalledWith(locked);
     expect(locked.update).not.toHaveBeenCalled();
+    expect(ResourceRequest.create).not.toHaveBeenCalled();
+  });
+
+  test('records planned requests and applies their fields with the update', async () => {
+    const locked = { id: 'account-id', uidNumber: 1, update: jest.fn() };
+    MailAccount.findByPk.mockResolvedValueOnce(locked).mockResolvedValueOnce({ id: 'account-id' });
+    const planLocked = () => ({
+      requests: [{ resourceType: 'mail_daily', value: 500, status: 'approved' }],
+      appliedFields: { sendLimitDaily: 500 },
+    });
+    await repo.update({ id: 'account-id' }, { description: 'x' }, undefined, { planLocked });
+    expect(ResourceRequest.create).toHaveBeenCalledWith(
+      { resourceType: 'mail_daily', value: 500, status: 'approved', mailAccountId: 'account-id' },
+      { transaction },
+    );
+    expect(locked.update).toHaveBeenCalledWith({ description: 'x', sendLimitDaily: 500 }, { transaction });
   });
 });
 

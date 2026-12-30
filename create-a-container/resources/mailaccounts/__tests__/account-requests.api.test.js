@@ -8,7 +8,7 @@
 const request = require('supertest');
 const { buildApp, bearer } = require('../../../tests/helpers/app');
 const { resetDb, closeDb, createUser, createApiKey } = require('../../../tests/helpers/db');
-const { ExternalDomain, MailAccount } = require('../../../models');
+const { ExternalDomain, MailAccount, ResourceRequest } = require('../../../models');
 
 describe('mail account requests', () => {
   let app;
@@ -45,24 +45,42 @@ describe('mail account requests', () => {
     return res.body.data;
   };
 
-  test('non-admin accounts start at 10/hour and 100/day; admin accounts are unlimited', async () => {
+  test('every account starts at 10/hour and 100/day, admin-created ones too', async () => {
     const mine = await createAccount(aliceKey, 'alice-app');
     expect(mine).toMatchObject({ sendLimitHourly: 10, sendLimitDaily: 100 });
     const admins = await createAccount(adminKey, 'ops');
-    expect(admins).toMatchObject({ sendLimitHourly: null, sendLimitDaily: null });
+    expect(admins).toMatchObject({ sendLimitHourly: 10, sendLimitDaily: 100 });
   });
 
-  test('owners can only tighten limits directly; admins set anything, null means unlimited', async () => {
+  test('owners tighten or return to the default directly; admin edits are recorded as approved requests', async () => {
     const account = await createAccount(aliceKey, 'alice-direct');
     const url = `/api/v1/mail-accounts/${account.id}`;
     const raise = await as(aliceKey).patch(url, { sendLimitDaily: 1000 });
     expect(raise.status).toBe(403);
     expect(raise.body.error.code).toBe('approval_required');
     expect((await as(aliceKey).patch(url, { sendLimitDaily: 50 })).body.data.sendLimitDaily).toBe(50);
+    expect((await as(aliceKey).patch(url, { sendLimitDaily: 100 })).body.data.sendLimitDaily).toBe(100);
 
     const res = await as(adminKey).patch(url, { sendLimitHourly: 50, sendLimitDaily: null });
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({ sendLimitHourly: 50, sendLimitDaily: null });
+
+    const all = await as(adminKey).get('/api/v1/resource-requests?status=approved');
+    const recorded = all.body.data.filter((r) => r.mailAccountId === account.id);
+    expect(recorded).toEqual(expect.arrayContaining([
+      expect.objectContaining({ resourceType: 'mail_hourly', value: 50, reviewedBy: 'limitadmin' }),
+      expect.objectContaining({ resourceType: 'mail_daily', value: 0, reviewedBy: 'limitadmin' }),
+      expect.objectContaining({ resourceType: 'mail_daily', value: 50, reviewedBy: 'system' }),
+    ]));
+  });
+
+  test('an owner can request unlimited; approval clears the limit', async () => {
+    const account = await createAccount(aliceKey, 'alice-unlimited');
+    const filed = await as(aliceKey).post(`/api/v1/mail-accounts/${account.id}/requests`, { sendLimitDaily: null });
+    expect(filed.status).toBe(201);
+    expect(filed.body.data[0]).toMatchObject({ resourceType: 'mail_daily', value: 0, status: 'pending' });
+    await as(adminKey).put(`/api/v1/resource-requests/${filed.body.data[0].id}/approve`, {});
+    expect((await MailAccount.findByPk(account.id)).sendLimitDaily).toBeNull();
   });
 
   test('turning unsubscribe headers off needs approval; turning them on does not', async () => {
@@ -151,6 +169,27 @@ describe('mail account requests', () => {
     expect(empty.status).toBe(400);
     expect(empty.body.error.code).toBe('invalid_request');
     expect((await as(aliceKey).post(url, { sendLimitDaily: 0 })).status).toBe(400);
+    // JSON values only: no coercion of strings or booleans.
+    expect((await as(aliceKey).post(url, { sendLimitDaily: '25' })).status).toBe(400);
+    expect((await as(aliceKey).post(url, { sendLimitDaily: true })).status).toBe(400);
+  });
+
+  test('the model requires exactly one target matched to the request type', async () => {
+    const base = { username: 'alice', value: 1 };
+    const account = await createAccount(aliceKey, 'alice-target');
+    const invalid = [
+      { resourceType: 'mail_hourly', siteId: 1, hostname: 'box' },
+      { resourceType: 'mail_hourly', mailAccountId: account.id, siteId: 1, hostname: 'box' },
+      { resourceType: 'memory', mailAccountId: account.id },
+      { resourceType: 'memory', siteId: 1 },
+    ];
+    for (const fields of invalid) {
+      await expect(ResourceRequest.build({ ...base, ...fields }).validate()).rejects.toThrow(/exactly|need/);
+    }
+    await expect(ResourceRequest.build({ ...base, resourceType: 'mail_hourly', mailAccountId: account.id }).validate())
+      .resolves.toBeTruthy();
+    await expect(ResourceRequest.build({ ...base, resourceType: 'memory', siteId: 1, hostname: 'box' }).validate())
+      .resolves.toBeTruthy();
   });
 
   test('the legacy container request endpoint still rejects mail resource types', async () => {

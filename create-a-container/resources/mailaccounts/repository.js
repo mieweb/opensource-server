@@ -82,15 +82,19 @@ async function lockAccount(id, transaction, expectedOwnerUidNumber) {
 }
 
 /** `forwards` (optional) replaces the forwarding set atomically with the update.
- *  `checkLocked` (optional) re-validates the change against the locked row and
- *  may throw to abort the transaction. */
-async function update(account, fields, forwards, { expectedOwnerUidNumber, checkLocked } = {}) {
+ *  `planLocked(lockedAccount)` (optional) runs against the locked row: it may
+ *  throw to abort, and returns { requests, appliedFields } — ResourceRequest
+ *  rows to insert and extra fields to write in the same transaction. */
+async function update(account, fields, forwards, { expectedOwnerUidNumber, planLocked } = {}) {
   const updated = await MailAccount.sequelize.transaction(async (transaction) => {
     const lockedAccount = await lockAccount(account.id, transaction, expectedOwnerUidNumber);
     if (!lockedAccount) return false;
-    if (checkLocked) checkLocked(lockedAccount);
+    const { requests = [], appliedFields = {} } = planLocked ? planLocked(lockedAccount) : {};
+    for (const request of requests) {
+      await ResourceRequest.create({ ...request, mailAccountId: lockedAccount.id }, { transaction });
+    }
 
-    await lockedAccount.update(fields, { transaction });
+    await lockedAccount.update({ ...fields, ...appliedFields }, { transaction });
     // Only skip when forwards is truly "not provided"; allow [] to clear.
     if (forwards !== undefined) await replaceForwards(lockedAccount, forwards, transaction);
     return true;

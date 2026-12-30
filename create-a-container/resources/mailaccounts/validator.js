@@ -1,7 +1,8 @@
 const { z } = require('zod');
 const { MAX_MAIL_FORWARDS, MAX_SEND_LIMIT } = require('../../utils/mail-account');
 
-const sendLimit = z.coerce.number().int().min(1).max(MAX_SEND_LIMIT);
+// JSON body values: no coercion, so `true` or "25" are rejected.
+const sendLimit = z.number().int().min(1).max(MAX_SEND_LIMIT);
 
 // Conservative RFC 5321 dot-atom subset; stored lowercase. Alphanumeric
 // runs joined by single separators — rejects consecutive dots like "a..b".
@@ -42,11 +43,11 @@ const updateMailAccount = z.object({
 });
 
 // Request account changes for admin review, with the PATCH field names; one
-// ResourceRequest per field given.
+// ResourceRequest per field given. null = unlimited.
 const accountRequest = z
   .object({
-    sendLimitHourly: sendLimit.optional(),
-    sendLimitDaily: sendLimit.optional(),
+    sendLimitHourly: sendLimit.nullable().optional(),
+    sendLimitDaily: sendLimit.nullable().optional(),
     unsubscribeHeaders: z.boolean().optional(),
     comment: z.string().trim().max(1000).nullish(),
   })

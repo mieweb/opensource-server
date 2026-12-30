@@ -20,9 +20,9 @@ const DEFAULT_QUOTA_MB = 1024;
 // Forwarding destinations per account (mail_forwards_v).
 const MAX_MAIL_FORWARDS = 5;
 
-// Baseline outbound limits (recipients per rolling window) for accounts
-// created by non-admins; raised through resource requests. Admin-created
-// accounts start unlimited (null). Enforced by opensource-mail-helper.
+// Baseline outbound limits (recipients per rolling window) every account
+// starts with; anything above is a resource request (auto-approved for
+// admins). Enforced by opensource-mail-helper.
 const DEFAULT_SEND_LIMITS = { hourly: 10, daily: 100 };
 const MAX_SEND_LIMIT = 1000000;
 

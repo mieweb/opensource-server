@@ -42,8 +42,18 @@ beforeEach(() => {
   repo.findByAddress.mockResolvedValue(null);
   repo.create.mockImplementation(async (fields) => accountRow(fields));
   repo.restore.mockImplementation(async (account, fields) => ({ ...account, ...fields, deletedAt: null }));
-  repo.update.mockImplementation(async (account, fields) => ({ ...account, ...fields }));
+  // Like the real repo: run planLocked against the row and apply its fields.
+  repo.update.mockImplementation(async (account, fields, forwards, { planLocked } = {}) => {
+    const { appliedFields = {} } = planLocked ? planLocked(account) : {};
+    return { ...account, ...fields, ...appliedFields };
+  });
 });
+
+/** The { requests, appliedFields } planLocked produced for the nth repo.update call. */
+const plannedUpdate = (n = 0, locked) => {
+  const [account, , , { planLocked }] = repo.update.mock.calls[n];
+  return planLocked(locked ?? account);
+};
 
 describe('createAccount', () => {
   test('returns the password once and stores only an Argon2id p=1 hash', async () => {
@@ -121,11 +131,11 @@ describe('createAccount', () => {
     expect(repo.create.mock.calls[0][0].quotaBytes).toBe(10 * 1024 * 1024);
   });
 
-  test('non-admins get the 10/100 send-limit baseline; admin-created accounts are unlimited', async () => {
+  test('every account starts at the 10/100 send-limit baseline, admin-created ones too', async () => {
     await svc.createAccount(session, { externalDomainId: 1, localPart: 'app' });
     expect(repo.create.mock.calls[0][0]).toMatchObject({ sendLimitHourly: 10, sendLimitDaily: 100 });
     await svc.createAccount(adminSession, { externalDomainId: 1, localPart: 'other' });
-    expect(repo.create.mock.calls[1][0]).toMatchObject({ sendLimitHourly: null, sendLimitDaily: null });
+    expect(repo.create.mock.calls[1][0]).toMatchObject({ sendLimitHourly: 10, sendLimitDaily: 100 });
   });
 
   test('a non-admin recreating a deleted address gets the baseline back', async () => {
@@ -150,7 +160,11 @@ describe('account requests', () => {
   test('owners may tighten requestable fields directly but loosening needs approval', async () => {
     repo.findById.mockResolvedValue(accountRow({ sendLimitHourly: 10, sendLimitDaily: 100, unsubscribeHeaders: false }));
     await svc.updateAccount(session, 'x-id', { sendLimitDaily: 50, unsubscribeHeaders: true });
-    expect(repo.update.mock.calls[0][1]).toEqual({ sendLimitDaily: 50, unsubscribeHeaders: true });
+    expect(repo.update.mock.calls[0][1]).toEqual({ unsubscribeHeaders: true });
+    expect(plannedUpdate(0)).toEqual({
+      appliedFields: { sendLimitDaily: 50 },
+      requests: [expect.objectContaining({ resourceType: 'mail_daily', value: 50, status: 'approved', reviewedBy: 'system' })],
+    });
 
     repo.findById.mockResolvedValue(accountRow({ sendLimitHourly: 10, sendLimitDaily: 100, unsubscribeHeaders: true }));
     for (const body of [{ sendLimitDaily: 500 }, { sendLimitHourly: null }, { unsubscribeHeaders: false }]) {
@@ -159,10 +173,42 @@ describe('account requests', () => {
     }
   });
 
-  test('admins set requestable fields directly; null clears a limit', async () => {
-    repo.findById.mockResolvedValue(accountRow({ unsubscribeHeaders: true }));
-    await svc.updateAccount(adminSession, 'x-id', { sendLimitHourly: null, sendLimitDaily: 500, unsubscribeHeaders: false });
-    expect(repo.update.mock.calls[0][1]).toEqual({ sendLimitHourly: null, sendLimitDaily: 500, unsubscribeHeaders: false });
+  test('admin PATCH of limits is recorded as auto-approved requests; null (unlimited) is stored as 0', async () => {
+    repo.findById.mockResolvedValue(accountRow({ sendLimitHourly: 10, sendLimitDaily: 100, unsubscribeHeaders: true }));
+    const updated = await svc.updateAccount(adminSession, 'x-id', {
+      sendLimitHourly: null, sendLimitDaily: 500, unsubscribeHeaders: false,
+    });
+    expect(repo.update.mock.calls[0][1]).toEqual({ unsubscribeHeaders: false });
+    expect(updated).toMatchObject({ sendLimitHourly: null, sendLimitDaily: 500 });
+    expect(plannedUpdate(0).requests).toEqual([
+      expect.objectContaining({ resourceType: 'mail_hourly', value: 0, status: 'approved', reviewedBy: 'root-admin' }),
+      expect.objectContaining({ resourceType: 'mail_daily', value: 500, status: 'approved', reviewedBy: 'root-admin' }),
+    ]);
+  });
+
+  test('a PATCH that leaves a limit unchanged files no request', async () => {
+    repo.findById.mockResolvedValue(accountRow({ sendLimitHourly: 10, sendLimitDaily: 100 }));
+    await svc.updateAccount(adminSession, 'x-id', { sendLimitHourly: 10, sendLimitDaily: 100 });
+    expect(plannedUpdate(0)).toEqual({ requests: [], appliedFields: {} });
+  });
+
+  test('owners may raise a limit up to the default themselves; above it needs approval', async () => {
+    repo.findById.mockResolvedValue(accountRow({ sendLimitHourly: 5, sendLimitDaily: 300 }));
+    const rows = await svc.requestChanges(session, 'x-id', { sendLimitHourly: 10, sendLimitDaily: 200 });
+    expect(rows.map((r) => r.status)).toEqual(['approved', 'approved']);
+    expect(applied[0]).toEqual({ sendLimitHourly: 10, sendLimitDaily: 200 });
+
+    await svc.updateAccount(session, 'x-id', { sendLimitHourly: 10 });
+    expect(plannedUpdate(0).appliedFields).toEqual({ sendLimitHourly: 10 });
+    await expect(svc.updateAccount(session, 'x-id', { sendLimitHourly: 11 }))
+      .rejects.toMatchObject({ status: 403, code: 'approval_required' });
+  });
+
+  test('an owner can request unlimited; it is pending and stored as 0', async () => {
+    repo.findById.mockResolvedValue(accountRow({ sendLimitHourly: 10, sendLimitDaily: 100 }));
+    const [row] = await svc.requestChanges(session, 'x-id', { sendLimitDaily: null });
+    expect(row).toMatchObject({ resourceType: 'mail_daily', value: 0, status: 'pending' });
+    expect(applied[0]).toEqual({});
   });
 
   test('a non-admin raise is filed pending and nothing is applied', async () => {
@@ -235,8 +281,8 @@ describe('account requests', () => {
 
   test('owner PATCH re-checks loosening against the locked row', async () => {
     repo.findById.mockResolvedValue(accountRow({ sendLimitDaily: 1000 }));
-    repo.update.mockImplementationOnce(async (account, fields, forwards, { checkLocked }) => {
-      checkLocked({ ...account, sendLimitDaily: 100 });
+    repo.update.mockImplementationOnce(async (account, fields, forwards, { planLocked }) => {
+      planLocked({ ...account, sendLimitDaily: 100 });
       return { ...account, ...fields };
     });
     await expect(svc.updateAccount(session, 'x-id', { sendLimitDaily: 500 }))
@@ -250,6 +296,9 @@ describe('account requests', () => {
       .resolves.toEqual({ id: 7, status: 'approved' });
     const [id, field, fromValue, passedReview] = repo.approveAccountRequest.mock.calls[0];
     expect([id, field, fromValue(0), passedReview]).toEqual([7, 'unsubscribeHeaders', false, review]);
+    await svc.approveAccountRequest({ id: 8, resourceType: 'mail_daily', value: 0 }, review);
+    const limitFromValue = repo.approveAccountRequest.mock.calls[1][2];
+    expect([limitFromValue(0), limitFromValue(500)]).toEqual([null, 500]);
 
     repo.approveAccountRequest.mockResolvedValue({ error: 'already_reviewed' });
     await expect(svc.approveAccountRequest({ id: 7, resourceType: 'mail_daily', value: 500 }, review))
@@ -266,7 +315,7 @@ describe('updateAccount', () => {
     repo.findById.mockResolvedValue(accountRow({ unsubscribeHeaders: false }));
     await svc.updateAccount(session, 'x-id', { enabled: false, unsubscribeHeaders: true });
     expect(repo.update.mock.calls[0][1]).toEqual({ enabled: false, unsubscribeHeaders: true });
-    expect(repo.update.mock.calls[0][3]).toEqual({ expectedOwnerUidNumber: user.uidNumber, checkLocked: expect.any(Function) });
+    expect(repo.update.mock.calls[0][3]).toEqual({ expectedOwnerUidNumber: user.uidNumber, planLocked: expect.any(Function) });
 
     await expect(svc.updateAccount(session, 'x-id', { quotaMb: 5 }))
       .rejects.toMatchObject({ status: 403, code: 'admin_required' });
@@ -286,7 +335,7 @@ describe('updateAccount', () => {
     expect(repo.update.mock.calls[0][1]).toEqual({ uidNumber: 3002 });
     // The previous owner's forwards are cleared on transfer.
     expect(repo.update.mock.calls[0][2]).toEqual([]);
-    expect(repo.update.mock.calls[0][3]).toEqual({ expectedOwnerUidNumber: undefined });
+    expect(repo.update.mock.calls[0][3]).toEqual({ expectedOwnerUidNumber: undefined, planLocked: expect.any(Function) });
 
     await expect(svc.updateAccount(adminSession, 'x-id', { username: 'carol' }))
       .rejects.toMatchObject({ status: 422, code: 'user_inactive' });
@@ -323,7 +372,7 @@ describe('updateAccount', () => {
       expect.any(Object),
       {},
       ['new@example.net'],
-      { expectedOwnerUidNumber: user.uidNumber, checkLocked: expect.any(Function) },
+      { expectedOwnerUidNumber: user.uidNumber, planLocked: expect.any(Function) },
     );
   });
 

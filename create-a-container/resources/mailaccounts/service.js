@@ -18,17 +18,32 @@ const {
 
 const MB = 1024 * 1024;
 
-/** A send limit loosens when it rises or becomes unlimited (null). */
-const limitLoosens = (current, next) => (next === null ? current !== null : current !== null && next > current);
+/** Send-limit request value meaning "unlimited" (limits are otherwise >= 1). */
+const SEND_LIMIT_UNLIMITED = 0;
+
+/**
+ * A send-limit change needs approval only when it becomes unlimited or rises
+ * above both the current value and the default: owners may always lower a
+ * limit, and raise it back up to the default themselves.
+ */
+const limitLoosens = (current, next, defaultValue) =>
+  (next === null ? current !== null : current !== null && next > Math.max(current, defaultValue));
+
+const sendLimitField = (resourceType, defaultValue) => ({
+  resourceType,
+  loosens: (current, next) => limitLoosens(current, next, defaultValue),
+  toValue: (limit) => limit ?? SEND_LIMIT_UNLIMITED,
+  fromValue: (value) => (value === SEND_LIMIT_UNLIMITED ? null : value),
+});
 
 /**
  * Account settings an owner may only loosen through an admin-reviewed
- * ResourceRequest (admins set them directly); tightening applies at once.
- * The request stores the value as an integer (`toValue`/`fromValue`).
+ * ResourceRequest; tightening applies at once. The request stores the value
+ * as an integer (`toValue`/`fromValue`).
  */
 const REQUESTABLE_FIELDS = {
-  sendLimitHourly: { resourceType: 'mail_hourly', loosens: limitLoosens },
-  sendLimitDaily: { resourceType: 'mail_daily', loosens: limitLoosens },
+  sendLimitHourly: sendLimitField('mail_hourly', DEFAULT_SEND_LIMITS.hourly),
+  sendLimitDaily: sendLimitField('mail_daily', DEFAULT_SEND_LIMITS.daily),
   unsubscribeHeaders: {
     resourceType: 'mail_unsubscribe',
     loosens: (current, next) => current && !next,
@@ -36,6 +51,7 @@ const REQUESTABLE_FIELDS = {
     fromValue: (value) => value === 1,
   },
 };
+const SEND_LIMIT_FIELDS = ['sendLimitHourly', 'sendLimitDaily'];
 const fieldForResourceType = (resourceType) =>
   Object.keys(REQUESTABLE_FIELDS).find((field) => REQUESTABLE_FIELDS[field].resourceType === resourceType);
 
@@ -47,11 +63,31 @@ function assertNoLoosening(account, body) {
   }
 }
 
-/** Non-admins get the baseline; admin-created accounts start unlimited. */
-function initialSendLimits(isAdmin) {
-  return isAdmin
-    ? { sendLimitHourly: null, sendLimitDaily: null }
-    : { sendLimitHourly: DEFAULT_SEND_LIMITS.hourly, sendLimitDaily: DEFAULT_SEND_LIMITS.daily };
+/**
+ * ResourceRequest rows for `changes` (PATCH field names) against the locked
+ * account. Admins and tightening changes are auto-approved and returned in
+ * `appliedFields`; anything else is pending.
+ */
+function planRequests(session, user, locked, changes, { fields = Object.keys(REQUESTABLE_FIELDS), comment, now }) {
+  const requests = [];
+  const appliedFields = {};
+  for (const field of fields) {
+    const next = changes[field];
+    if (next === undefined) continue;
+    const { resourceType, loosens, toValue = (v) => v } = REQUESTABLE_FIELDS[field];
+    const autoApprove = session.isAdmin || !loosens(locked[field], next);
+    if (autoApprove) appliedFields[field] = next;
+    requests.push({
+      username: user.uid,
+      resourceType,
+      value: toValue(next),
+      comment: comment || null,
+      status: autoApprove ? 'approved' : 'pending',
+      reviewedBy: autoApprove ? (session.isAdmin ? user.uid : 'system') : null,
+      reviewedAt: autoApprove ? now : null,
+    });
+  }
+  return { requests, appliedFields };
 }
 
 async function requireUser(session) {
@@ -136,7 +172,9 @@ async function createAccount(session, { externalDomainId, localPart, description
     description: description || null,
     passwordHash: await hashMailPassword(password),
     quotaBytes: (quotaMb ?? defaultQuotaMb) * MB,
-    ...initialSendLimits(session.isAdmin),
+    // Every account starts at the baseline; more is a ResourceRequest.
+    sendLimitHourly: DEFAULT_SEND_LIMITS.hourly,
+    sendLimitDaily: DEFAULT_SEND_LIMITS.daily,
   };
   const account = existing
     ? await repo.restore(existing, {
@@ -180,8 +218,6 @@ async function updateAccount(session, id, body) {
   if (body.unsubscribeHeaders !== undefined) fields.unsubscribeHeaders = body.unsubscribeHeaders;
   if (body.forwardKeepCopy !== undefined) fields.forwardKeepCopy = body.forwardKeepCopy;
   if (body.quotaMb !== undefined) fields.quotaBytes = body.quotaMb * MB;
-  if (body.sendLimitHourly !== undefined) fields.sendLimitHourly = body.sendLimitHourly;
-  if (body.sendLimitDaily !== undefined) fields.sendLimitDaily = body.sendLimitDaily;
   let forwards = body.forwards !== undefined ? normalizeForwards(account, body.forwards) : undefined;
   if (body.username !== undefined) {
     const target = await repo.findUserByUid(body.username);
@@ -191,9 +227,20 @@ async function updateAccount(session, id, body) {
     // The previous owner's forwards must not keep receiving the new owner's mail.
     forwards = forwards ?? [];
   }
+  // Run against the locked row: re-check loosening, and record send-limit
+  // changes as auto-approved ResourceRequests in the same transaction, so
+  // every limit above the default is backed by a request.
+  const now = new Date();
+  const planLocked = (locked) => {
+    if (!session.isAdmin) assertNoLoosening(locked, body);
+    const limitChanges = Object.fromEntries(SEND_LIMIT_FIELDS
+      .filter((field) => body[field] !== undefined && body[field] !== locked[field])
+      .map((field) => [field, body[field]]));
+    return planRequests(session, user, locked, limitChanges, { fields: SEND_LIMIT_FIELDS, now });
+  };
   const updated = await repo.update(account, fields, forwards, {
     expectedOwnerUidNumber: session.isAdmin ? undefined : user.uidNumber,
-    ...(session.isAdmin ? {} : { checkLocked: (locked) => assertNoLoosening(locked, body) }),
+    planLocked,
   });
   if (!updated) throw new ApiError(404, 'not_found', 'Mail account not found');
   return updated;
@@ -251,26 +298,7 @@ async function requestChanges(session, id, { comment, ...changes }) {
   const now = new Date();
   // Evaluated against the locked row so a concurrent change (ownership
   // transfer, admin lowering a limit) cannot be overwritten by a stale value.
-  const plan = (locked) => {
-    const requests = [];
-    const appliedFields = {};
-    for (const [field, { resourceType, loosens, toValue = (v) => v }] of Object.entries(REQUESTABLE_FIELDS)) {
-      const next = changes[field];
-      if (next === undefined) continue;
-      const autoApprove = session.isAdmin || !loosens(locked[field], next);
-      if (autoApprove) appliedFields[field] = next;
-      requests.push({
-        username: user.uid,
-        resourceType,
-        value: toValue(next),
-        comment: comment || null,
-        status: autoApprove ? 'approved' : 'pending',
-        reviewedBy: autoApprove ? (session.isAdmin ? user.uid : 'system') : null,
-        reviewedAt: autoApprove ? now : null,
-      });
-    }
-    return { requests, appliedFields };
-  };
+  const plan = (locked) => planRequests(session, user, locked, changes, { comment, now });
   const rows = await repo.createAccountRequests(account, plan, {
     expectedOwnerUidNumber: session.isAdmin ? undefined : user.uidNumber,
   });
