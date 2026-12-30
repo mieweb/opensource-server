@@ -120,9 +120,15 @@ function createController(getProvider) {
     return next();
   }
 
-  /** client_credentials without `scope` gets the only scope there is (else the token has none). */
+  /**
+   * client_credentials: scope as on /authorize. None gets the default (else
+   * the token would have no scope); any scope we don't grant is refused.
+   */
   function defaultScope(req, res, next) {
-    if (req.body?.grant_type === 'client_credentials' && !req.body.scope) req.body.scope = svc.policy.SCOPE;
+    if (req.body?.grant_type !== 'client_credentials') return next();
+    const problem = svc.policy.unsupportedScopeProblem(req.body.scope);
+    if (problem) return next(svc.policy.oauthError('invalid_scope', problem));
+    req.body.scope = svc.policy.scopeOrDefault(req.body.scope);
     return next();
   }
 

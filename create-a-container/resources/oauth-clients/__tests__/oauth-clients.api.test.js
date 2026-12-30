@@ -70,7 +70,7 @@ describe('OAuth client credentials', () => {
 
     const tok = await tokenFor({ client_id: clientId, client_secret: clientSecret, resource: `${base}/mcp` });
     expect(tok.status).toBe(200);
-    expect(tok.body).toMatchObject({ token_type: 'Bearer', expires_in: 3600, scope: 'manager' });
+    expect(tok.body).toMatchObject({ token_type: 'Bearer', expires_in: 3600, scope: 'full_access' });
     expect(tok.body.refresh_token).toBeUndefined();
 
     const res = await mcp(tok.body.access_token);
@@ -82,6 +82,25 @@ describe('OAuth client credentials', () => {
     const { clientId, clientSecret } = (await createClient('alice', 'basic bot')).body.data;
     const tok = await tokenFor({}, { id: clientId, secret: clientSecret });
     expect(tok.status).toBe(200);
+  });
+
+  test.each([['openid'], ['containers:read'], ['full_access containers:read']])(
+    'a scope we do not grant (%j) -> 400 invalid_scope, never widened', async (scope) => {
+      const { clientId, clientSecret } = (await createClient('alice', 'scoped bot')).body.data;
+      const tok = await tokenFor({ client_id: clientId, client_secret: clientSecret, scope });
+      expect(tok.status).toBe(400);
+      expect(tok.body.error).toBe('invalid_scope');
+      expect(tok.body.access_token).toBeUndefined();
+    },
+  );
+
+  test('full_access, or full_access with offline_access (ignored), is granted', async () => {
+    const { clientId, clientSecret } = (await createClient('alice', 'scoped bot')).body.data;
+    for (const scope of ['full_access', 'full_access offline_access']) {
+      const tok = await tokenFor({ client_id: clientId, client_secret: clientSecret, scope });
+      expect(tok.status).toBe(200);
+      expect(tok.body.scope).toBe('full_access');
+    }
   });
 
   test('wrong secret -> 401 invalid_client', async () => {

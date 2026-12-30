@@ -58,7 +58,7 @@ Exchange them for a 1-hour access token, then call `/mcp` or `/api/v1` with it:
 curl -s https://your-server/oauth/token \
   -d grant_type=client_credentials \
   -d client_id=YOUR_CLIENT_ID -d client_secret=YOUR_CLIENT_SECRET
-# → {"access_token":"…","token_type":"Bearer","expires_in":3600,"scope":"manager"}
+# → {"access_token":"…","token_type":"Bearer","expires_in":3600,"scope":"full_access"}
 ```
 
 HTTP Basic (`-u YOUR_CLIENT_ID:YOUR_CLIENT_SECRET`) works too. Deleting the client revokes its tokens immediately.
