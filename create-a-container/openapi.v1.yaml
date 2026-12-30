@@ -78,7 +78,7 @@ components:
           tokenUrl: /oauth/token
           refreshUrl: /oauth/token
           scopes:
-            manager: Act as the signed-in user with the user's full permissions
+            full_access: Act as the signed-in user with the user's full permissions
     SessionCookie:
       type: apiKey
       in: cookie

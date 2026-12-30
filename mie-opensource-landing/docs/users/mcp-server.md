@@ -75,7 +75,7 @@ The manager is its own OAuth 2.1 authorization server:
 | Discovery | `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server` |
 | Client registration | Client ID Metadata Documents, or dynamic registration at `/oauth/register` |
 | Flow | Authorization code + PKCE (S256); access tokens last 1 hour, refresh tokens 30 days and rotate on use |
-| Scope | `manager` — the token acts as you, with your full permissions, like an API key |
+| Scope | `full_access` — the token acts as you, with your full permissions, like an API key |
 
 Unauthenticated requests to `/mcp` get `401` with `WWW-Authenticate: Bearer resource_metadata="…"`, which is what starts the sign-in in MCP clients. The same token works at `/mcp` and `/api/v1`: the MCP server forwards it to the API on the same manager.
 

@@ -115,8 +115,9 @@ function bearerToken(req) {
  * to start OAuth discovery.
  */
 function bearerChallenge(resourceMetadataUrl, { error, description } = {}) {
+  const { SCOPE } = require('../resources/oauth/service/policy');
   const quote = (v) => `"${String(v).replace(/["\\]/g, '')}"`;
-  const parts = [`resource_metadata=${quote(resourceMetadataUrl)}`, 'scope="manager"'];
+  const parts = [`resource_metadata=${quote(resourceMetadataUrl)}`, `scope=${quote(SCOPE)}`];
   if (error) parts.push(`error=${quote(error)}`);
   if (description) parts.push(`error_description=${quote(description)}`);
   return `Bearer ${parts.join(', ')}`;

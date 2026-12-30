@@ -102,7 +102,7 @@ describe('MCP OAuth end to end', () => {
         .set('X-Forwarded-Host', 'manager.example.test');
       expect(res.status).toBe(401);
       expect(res.headers['www-authenticate']).toBe(
-        'Bearer resource_metadata="https://manager.example.test/.well-known/oauth-protected-resource/mcp", scope="manager"',
+        'Bearer resource_metadata="https://manager.example.test/.well-known/oauth-protected-resource/mcp", scope="full_access"',
       );
       expect(res.headers['access-control-expose-headers']).toBe('WWW-Authenticate');
     });
