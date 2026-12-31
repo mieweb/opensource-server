@@ -79,7 +79,7 @@ function buildApp({
   // body parsers (they bring their own, size-capped), the session and the
   // CSRF guard. The browser interaction (/oauth/interaction, sign-in check and
   // consent) is mounted below, after the session and csrfGuard. See
-  // resources/oauth/README.md.
+  // mie-opensource-landing/docs/developers/oauth.md.
   const oauth = require('./resources/oauth/router').createOAuthRouters({
     cookieKeys: [].concat(sessionSecrets),
   });

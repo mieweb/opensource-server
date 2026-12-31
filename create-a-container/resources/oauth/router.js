@@ -7,7 +7,8 @@
  *                      by MCP clients with no session cookie and no Bearer
  *                      token, so mounted BEFORE session + csrfGuard, with
  *                      rate limits. There is no /oauth/register: no dynamic
- *                      client registration, on purpose (README.md)
+ *                      client registration, on purpose (see
+ *                      mie-opensource-landing/docs/developers/oauth.md)
  *   interactionRouter  /oauth/interaction/:uid  sign-in check + consent page.
  *                      Needs the manager session; the consent POST stays
  *                      CSRF-protected, so mounted after both

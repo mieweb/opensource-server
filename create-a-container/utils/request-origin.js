@@ -5,7 +5,7 @@
  * app itself listens on plain HTTP behind the proxy.
  *
  * Used as the OAuth issuer and as the token audience (see
- * resources/oauth/README.md).
+ * mie-opensource-landing/docs/developers/oauth.md).
  *
  * @param {import('express').Request} req
  * @returns {string}

@@ -338,7 +338,7 @@ UUID-based invite tokens with 24-hour default expiry. Email tied to token and lo
 
 ## OAuth Models (issue #512)
 
-The manager is its own OAuth 2.1 authorization server for MCP clients, built on `oidc-provider`. See `create-a-container/resources/oauth/README.md`.
+The manager is its own OAuth 2.1 authorization server for MCP clients, built on `oidc-provider`. See [OAuth Authorization Server](oauth.md).
 
 ### OAuthPayload
 Everything the provider persists through its adapter, one row per record, keyed by `(model, id)`: grants (one per user approval), access and refresh tokens, authorization codes, interactions and the provider's internal sessions. `payload` is the provider's JSON. `grantId`, `uid`, `accountId`, `clientId` and `expiresAt` are extracted from it so they can be queried (revocation by grant, "Authorized apps", the sweep). `meta` and `lastUsedAt` are written by the manager, never by the provider.

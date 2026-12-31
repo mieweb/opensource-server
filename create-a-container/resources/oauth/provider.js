@@ -103,9 +103,10 @@ function baseConfiguration(origin, { cookieKeys }) {
       userinfo: { enabled: false },
       revocation: { enabled: true },
       // The only way third-party clients identify themselves: no dynamic
-      // client registration, on purpose (resources/oauth/README.md). The
-      // provider's fetch refuses special-use addresses at connect time
-      // (SSRF); allowClient applies our redirect URI policy to the document.
+      // client registration, on purpose (see
+      // mie-opensource-landing/docs/developers/oauth.md). The provider's
+      // fetch refuses special-use addresses at connect time (SSRF);
+      // allowClient applies our redirect URI policy to the document.
       clientIdMetadataDocument: {
         enabled: true,
         ack: 'draft-03',

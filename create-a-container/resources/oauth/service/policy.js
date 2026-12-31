@@ -106,7 +106,8 @@ function redirectUriProblem(uri) {
 /**
  * RFC 8707 `resource`: it must identify this manager (its origin, or any
  * path on it such as /mcp). Tokens are audienced to the origin either way;
- * see the resource README for why /mcp and /api/v1 share one audience.
+ * mie-opensource-landing/docs/developers/oauth.md explains why /mcp and
+ * /api/v1 share one audience.
  */
 function isManagerResource(resource, origin) {
   let u;
