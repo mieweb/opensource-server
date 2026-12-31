@@ -22,7 +22,7 @@ const {
   REFRESH_TOKEN_TTL_SEC,
   CODE_TTL_SEC,
   isManagerResource,
-  redirectUriProblem,
+  metadataDocumentAllowed,
 } = require('./service/policy');
 
 const DAY = 24 * 60 * 60;
@@ -79,12 +79,14 @@ function baseConfiguration(origin, { cookieKeys }) {
     pkce: { required: () => true },
     // Metadata-document clients are public (PKCE, no secret). private_key_jwt
     // (asymmetric keys in the document's jwks_uri) is a possible follow-up.
-    clientAuthMethods: ['none'],
+    // `none` for metadata-document clients; a secret for owned clients
+    // (service/client-auth.js accepts either secret method).
+    clientAuthMethods: ['none', 'client_secret_basic', 'client_secret_post'],
     clientDefaults: {
       // MCP clients are mostly native apps (loopback or custom-scheme
       // redirects) and their metadata documents rarely set
       // application_type; the OIDC default ('web') would reject vscode://
-      // and similar. allowClient below still enforces our redirect policy.
+      // and similar. allowClient below still enforces our policy.
       application_type: 'native',
       grant_types: ['authorization_code'],
       response_types: ['code'],
@@ -102,15 +104,19 @@ function baseConfiguration(origin, { cookieKeys }) {
       devInteractions: { enabled: false },
       userinfo: { enabled: false },
       revocation: { enabled: true },
+      // Machine-to-machine access (issue #518), for owned clients created on
+      // the API keys page only: metadataDocumentAllowed refuses the grant to
+      // metadata-document clients, which can't hold a secret.
+      clientCredentials: { enabled: true },
       // The only way third-party clients identify themselves: no dynamic
       // client registration, on purpose (see
       // mie-opensource-landing/docs/developers/oauth.md). The provider's
       // fetch refuses special-use addresses at connect time (SSRF);
-      // allowClient applies our redirect URI policy to the document.
+      // allowClient applies our policy to the document.
       clientIdMetadataDocument: {
         enabled: true,
         ack: 'draft-03',
-        allowClient: (ctx, client) => client.redirectUris.every((uri) => !redirectUriProblem(uri)),
+        allowClient: (ctx, client) => metadataDocumentAllowed(client),
       },
       resourceIndicators: {
         enabled: true,

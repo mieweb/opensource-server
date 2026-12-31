@@ -104,6 +104,19 @@ function redirectUriProblem(uri) {
 }
 
 /**
+ * Grants a Client ID Metadata Document client may use. Not
+ * client_credentials: that's for owned clients, and a document can't hold a
+ * secret.
+ */
+const METADATA_DOCUMENT_GRANT_TYPES = new Set(['authorization_code', 'refresh_token']);
+
+/** Our policy for a fetched metadata document (the provider's allowClient). */
+function metadataDocumentAllowed(client) {
+  return client.redirectUris.every((uri) => !redirectUriProblem(uri))
+    && client.grantTypes.every((grant) => METADATA_DOCUMENT_GRANT_TYPES.has(grant));
+}
+
+/**
  * RFC 8707 `resource`: it must identify this manager (its origin, or any
  * path on it such as /mcp). Tokens are audienced to the origin either way;
  * mie-opensource-landing/docs/developers/oauth.md explains why /mcp and
@@ -140,5 +153,6 @@ module.exports = {
   oauthError,
   redirectUriProblem,
   isManagerResource,
+  metadataDocumentAllowed,
   isLoopbackRedirect,
 };
