@@ -1,0 +1,21 @@
+<h1>Sign in a device</h1>
+<% if (error) { %>
+<p class="error" role="alert">
+<% if (error === 'NoCodeError') { %>Enter the code shown by the app on your device.
+<% } else if (error === 'NotFoundError' || error === 'ExpiredError') { %>That code is wrong or has expired. Check the code on your device, or start the sign-in again.
+<% } else if (error === 'AlreadyUsedError') { %>That code was already used. Start the sign-in again on your device to get a new one.
+<% } else if (error === 'AbortedError') { %>The sign-in was cancelled. Start it again on your device.
+<% } else { %>The sign-in could not be completed. Start it again on your device.
+<% } %>
+</p>
+<% } %>
+<p>Type the code shown by the app on your device, for example by <code>mieweb login</code> in your terminal.</p>
+<p>Only continue if you started this sign-in yourself. Never enter a code someone sent you.</p>
+<%# Typing the code confirms it: `confirm` skips the provider's separate confirmation step. %>
+<form id="op.deviceInputForm" method="post" action="<%= action %>">
+  <input type="hidden" name="xsrf" value="<%= xsrf %>">
+  <input type="hidden" name="confirm" value="yes">
+  <label for="user_code">Code</label>
+  <input type="text" id="user_code" name="user_code" value="<%= userCode %>" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required autofocus>
+  <div class="actions"><button class="primary" type="submit">Continue</button></div>
+</form>

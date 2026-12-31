@@ -64,22 +64,9 @@ function buildApp({
     app.use('/mcp', mcpAuth, createMcpProxy(mcpServerUrl));
   }
 
-  // `mieweb login` redeems its one-time code here. Registered before the body
-  // parsers (it has its own 4 KB one) and the session/CSRF middleware: the
-  // CLI has no session, and the code in the body is its only credential.
-  app.post('/api/v1/auth/cli/token', require('./routers/api/v1/cli-auth').tokenRoute);
-
-  // Cross-device CLI login uses a private device credential, not a browser
-  // cookie. Only these JSON requests bypass session/CSRF; the HTML consent
-  // form at /device continues through the ordinary browser middleware below.
-  const cliDeviceAuth = require('./routers/api/v1/cli-device-auth');
-  app.post('/api/v1/auth/cli/device', cliDeviceAuth.startRoute);
-  app.post('/api/v1/auth/cli/device/token', cliDeviceAuth.tokenRoute);
-  app.post('/api/v1/auth/cli/device/cancel', cliDeviceAuth.cancelRoute);
-
-  // --- OAuth 2.1 authorization server (MCP clients, issue #512) ---
-  // oidc-provider at /oauth plus discovery: called by MCP clients with
-  // neither a session cookie nor a Bearer token, so registered before the
+  // --- OAuth 2.1 authorization server (MCP clients #512, `mieweb login`) ---
+  // oidc-provider at /oauth plus discovery: called by MCP clients and the CLI
+  // with neither a session cookie nor a Bearer token, so registered before the
   // body parsers (they bring their own, size-capped), the session and the
   // CSRF guard. The browser interaction (/oauth/interaction, sign-in check and
   // consent) is mounted below, after the session and csrfGuard. See

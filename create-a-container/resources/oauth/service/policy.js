@@ -35,6 +35,11 @@ const SCOPE_DESCRIPTIONS = {
 const ACCESS_TOKEN_TTL_SEC = 60 * 60; // 1 h
 const REFRESH_TOKEN_TTL_SEC = 30 * 24 * 60 * 60; // 30 d, renewed on every rotation
 const CODE_TTL_SEC = 60;
+/** How long a device authorization (e.g. `mieweb login`) waits for browser approval. */
+const DEVICE_CODE_TTL_SEC = 10 * 60;
+/** RFC 8628 §3.5 minimum polling interval; faster polls get `slow_down`. */
+const DEVICE_POLL_INTERVAL_SEC = 5;
+const DEVICE_CODE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 
 // Schemes that must never be a redirect target, whatever the client says.
 const FORBIDDEN_SCHEMES = new Set([
@@ -104,11 +109,12 @@ function redirectUriProblem(uri) {
 }
 
 /**
- * Grants a Client ID Metadata Document client may use. Not
- * client_credentials: that's for owned clients, and a document can't hold a
- * secret.
+ * Grants a Client ID Metadata Document client may use: the authorization code
+ * flow, the device flow (command-line clients such as `mieweb login`), or
+ * both. Not client_credentials: that's for owned clients, and a document
+ * can't hold a secret.
  */
-const METADATA_DOCUMENT_GRANT_TYPES = new Set(['authorization_code', 'refresh_token']);
+const METADATA_DOCUMENT_GRANT_TYPES = new Set(['authorization_code', 'refresh_token', DEVICE_CODE_GRANT]);
 
 /** Our policy for a fetched metadata document (the provider's allowClient). */
 function metadataDocumentAllowed(client) {
@@ -150,6 +156,9 @@ module.exports = {
   REFRESH_TOKEN_TTL_SEC,
   CODE_TTL_SEC,
   SCOPE_DESCRIPTIONS,
+  DEVICE_CODE_TTL_SEC,
+  DEVICE_POLL_INTERVAL_SEC,
+  DEVICE_CODE_GRANT,
   oauthError,
   redirectUriProblem,
   isManagerResource,

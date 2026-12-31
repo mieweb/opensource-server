@@ -94,7 +94,7 @@ export function AuthorizedAppsSection() {
                   </div>
                 </TableCell>
                 {all && <TableCell>{g.user ?? '—'}</TableCell>}
-                <TableCell className="font-mono text-sm">{g.redirectHosts.join(', ')}</TableCell>
+                <TableCell className="font-mono text-sm">{g.redirectHosts.join(', ') || '—'}</TableCell>
                 <TableCell>{g.lastUsedAt ? new Date(g.lastUsedAt).toLocaleString() : 'Never'}</TableCell>
                 <TableCell>{new Date(g.createdAt).toLocaleDateString()}</TableCell>
                 <TableCell className="text-right">

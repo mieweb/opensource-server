@@ -159,8 +159,75 @@ async function obtainTokens(base, agent, client) {
   return res.body;
 }
 
+// --- device flow (mieweb login, RFC 8628) -------------------------------------------------
+
+const DEVICE_CODE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
+
+/** `mieweb login`: a static client under its metadata document's URL (resources/oauth/mieweb-cli.json). */
+const CLI_CLIENT_ID = require('../../resources/oauth/mieweb-cli.json').client_id;
+
+/**
+ * A third-party command-line client using the device flow. Its metadata
+ * document can't be device-only yet: it needs a response type, so a redirect
+ * URI (CIMD draft-03 §6; oauth-wg/draft-ietf-oauth-client-id-metadata-document#131).
+ */
+function deviceClient(overrides = {}) {
+  return metadataClient({
+    client_name: 'Other CLI', grant_types: [DEVICE_CODE_GRANT, 'authorization_code', 'refresh_token'], ...overrides,
+  });
+}
+
+/** POST /oauth/device/auth as the CLI; returns the supertest response. */
+function startDevice(base, body = {}) {
+  return request(base)
+    .post('/oauth/device/auth')
+    .set(...REMOTE)
+    .type('form')
+    .send({ client_id: CLI_CLIENT_ID, scope: 'full_access', ...body });
+}
+
+/** One token poll for a device code; returns the supertest response. */
+function pollDevice(base, deviceCode, body = {}) {
+  return request(base)
+    .post('/oauth/token')
+    .set(...REMOTE)
+    .type('form')
+    .send({ grant_type: DEVICE_CODE_GRANT, client_id: CLI_CLIENT_ID, device_code: deviceCode, ...body });
+}
+
+/** The action and hidden inputs of the form `id` (or the first form) in `html`. */
+function formFields(html, id) {
+  const forms = [...html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/g)];
+  const form = id ? forms.find((m) => m[1].includes(`id="${id}"`)) : forms[0];
+  if (!form) throw new Error(`no form ${id || ''} in: ${html.slice(0, 500)}`);
+  const action = form[1].match(/action="([^"]+)"/)[1].replace(/&amp;/g, '&');
+  const fields = {};
+  for (const m of form[2].matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"\s*\/?>/g)) fields[m[1]] = m[2];
+  return { action, fields };
+}
+
+const pathOf = (url, base) => {
+  const u = new URL(url, base);
+  return `${u.pathname}${u.search}`;
+};
+
+/**
+ * Type `userCode` on the verification page like a browser would, following
+ * same-origin redirects (sign-in check, consent), stopping at the SPA login
+ * bounce. Returns the final response, or the login URL.
+ */
+async function enterCode(agent, base, verificationUri, userCode) {
+  const page = await agent.get(pathOf(verificationUri, base)).set(...REMOTE);
+  if (page.status !== 200) throw new Error(`verification page: ${page.status} ${page.text}`);
+  const { action, fields } = formFields(page.text, 'op.deviceInputForm');
+  const res = await agent.post(pathOf(action, base)).set(...REMOTE).type('form').send({ ...fields, user_code: userCode });
+  return follow(agent, base, res, { stopAt: ['/login', '/api/v1/auth/oidc/login'] });
+}
+
 module.exports = {
   REDIRECT_URI,
+  CLI_CLIENT_ID,
+  DEVICE_CODE_GRANT,
   pkcePair,
   metadataClient,
   authorizeUrl,
@@ -171,4 +238,9 @@ module.exports = {
   exchangeCode,
   refreshTokens,
   obtainTokens,
+  startDevice,
+  pollDevice,
+  formFields,
+  enterCode,
+  deviceClient,
 };

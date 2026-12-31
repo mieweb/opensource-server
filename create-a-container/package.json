@@ -26,7 +26,6 @@
     "csrf-sync": "^4.2.1",
     "dotenv": "^17.2.3",
     "ejs": "^7.0.2",
-    "escape-html": "^1.0.3",
     "express": "^5.2.1",
     "express-session": "^1.19.0",
     "express-session-sequelize": "^2.3.0",

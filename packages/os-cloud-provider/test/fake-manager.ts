@@ -6,6 +6,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { CLI_CLIENT_ID } from '../src/oauth.ts';
 
 export interface FakeService {
   id: number;
@@ -87,19 +88,34 @@ export class FakeManager {
   beforeCreate?: (hostname: string) => void;
   /** Resolve GET /jobs/:id only after this promise (to test aborts). */
   jobGate?: Promise<void>;
-  /** Handoff params the fake CLI-auth route will embed. */
-  nextKey = { key: 'minted-key', id: 'key-2', user: 'alice' };
-  /** Pending requests and browser decisions, independently addressed by public/private codes. */
-  readonly devices = new Map<string, { userCode: string; state: 'pending' | 'approved' | 'denied' | 'cancelled' | 'redeemed'; issuedKey?: string }>();
-  deviceExpiresIn = 300;
-  deviceInterval = 5;
+  /** Who approves device sign-ins in the fake browser. */
+  nextUser = 'alice';
+  /** OAuth device authorizations (RFC 8628), addressed by device code; the browser uses only the user code. */
+  readonly devices = new Map<string, { userCode: string; state: 'pending' | 'approved' | 'denied' | 'redeemed' }>();
+  /** Refresh tokens (rotating, single use, like oidc-provider), by value. */
+  readonly refreshTokens = new Map<string, { grant: string; user: string; used: boolean }>();
+  /** Grants (logins) ended by revocation or refresh token reuse. */
+  readonly revokedGrants = new Set<string>();
+  deviceExpiresIn = 600;
+  /** Advertised polling interval; undefined omits it (RFC 8628 default 5 s). */
+  deviceInterval: number | undefined = 5;
+  accessTokenTtl = 3600;
+  /** Discovery without a device endpoint (a Manager without device sign-in). */
   noDeviceAuth = false;
+  /** No OAuth metadata at all (a Manager that predates OAuth). */
+  noOAuth = false;
+  /** Scripted token endpoint answers for device code polls. */
   devicePollErrors: { code: string; status?: number; retryAfter?: string }[] = [];
   dropDevicePolls = 0;
   devicePollGate?: Promise<void>;
-  deviceCancelGate?: Promise<void>;
-  cancelledDevices = 0;
+  /** Stall or fail POST /oauth/revoke. */
+  revocationGate?: Promise<void>;
+  failRevocations = false;
+  /** Stall refresh grants (to test concurrent refreshes). */
+  refreshGate?: Promise<void>;
   redeemed = 0;
+  refreshed = 0;
+  revocations = 0;
 
   private nextId = 100;
   private nextVmid = 1000;
@@ -126,6 +142,31 @@ export class FakeManager {
 
   addToken(token: string, user = 'alice', keyId = 'key-1'): void {
     this.tokens.set(token, { user, keyId });
+  }
+
+  /** New access + refresh token for a grant (login). */
+  private issueTokens(grant: string, user: string) {
+    const accessToken = `at-${this.nextId++}`;
+    const refreshToken = `rt-${this.nextId++}`;
+    this.tokens.set(accessToken, { user, keyId: grant });
+    this.refreshTokens.set(refreshToken, { grant, user, used: false });
+    return { access_token: accessToken, refresh_token: refreshToken, token_type: 'Bearer', expires_in: this.accessTokenTtl, scope: 'full_access' };
+  }
+
+  /** End a login: its access tokens stop working, its refresh tokens are refused. */
+  revokeGrant(grant: string): void {
+    this.revokedGrants.add(grant);
+    for (const [token, v] of this.tokens) if (v.keyId === grant) this.tokens.delete(token);
+  }
+
+  /** Make every issued access token expire (the Manager answers 401). */
+  expireAccessTokens(): void {
+    for (const [token, v] of this.tokens) if (v.keyId.startsWith('grant-')) this.tokens.delete(token);
+  }
+
+  /** Grants with a working access token. */
+  liveGrants(): string[] {
+    return [...new Set([...this.tokens.values()].map((v) => v.keyId).filter((k) => k.startsWith('grant-')))];
   }
 
   seedContainer(c: Partial<FakeContainer> & { hostname: string }): FakeContainer {
@@ -200,7 +241,10 @@ export class FakeManager {
     let raw = '';
     for await (const chunk of req) raw += chunk;
     const ctype = req.headers['content-type'] ?? '';
-    const body = raw ? (ctype.includes('json') ? JSON.parse(raw) : raw) : undefined;
+    const body = raw
+      ? ctype.includes('json') ? JSON.parse(raw)
+        : ctype.includes('x-www-form-urlencoded') ? Object.fromEntries(new URLSearchParams(raw)) : raw
+      : undefined;
     this.requests.push({ method: req.method!, path: `${path}${url.search}`, body });
 
     const send = (status: number, payload: unknown): void => {
@@ -212,49 +256,83 @@ export class FakeManager {
 
     if (req.method === 'GET' && path === '/health') return ok({ status: 'ok', oidcEnabled: false });
 
-    if (path.startsWith('/auth/cli/device') && this.noDeviceAuth) return fail(404, 'not_found');
-    if (path === '/auth/cli/device' && req.method === 'POST' && !url.search) {
+    const oauth = (status: number, payload: Record<string, unknown>): void => {
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === 'GET' && path === '/.well-known/oauth-authorization-server') {
+      if (this.noOAuth) return fail(404, 'not_found');
+      return oauth(200, {
+        issuer: this.url,
+        token_endpoint: `${this.url}/oauth/token`,
+        revocation_endpoint: `${this.url}/oauth/revoke`,
+        ...(this.noDeviceAuth ? {} : { device_authorization_endpoint: `${this.url}/oauth/device/auth` }),
+      });
+    }
+    if (path === '/oauth/device/auth' && req.method === 'POST') {
+      if (body?.client_id !== CLI_CLIENT_ID) return oauth(400, { error: 'unauthorized_client' });
       const deviceCode = randomBytes(32).toString('base64url');
-      const readable = String(this.nextId++).padStart(8, '0');
+      const letters = 'BCDFGHJKLMNPQRSTVWXZ';
+      let n = this.nextId++;
+      let readable = '';
+      for (let i = 0; i < 8; i += 1) { readable += letters[n % 20]; n = Math.floor(n / 20); }
       const userCode = `${readable.slice(0, 4)}-${readable.slice(4)}`;
       this.devices.set(deviceCode, { userCode, state: 'pending' });
-      const verification = `${this.url}/api/v1/auth/cli/device`;
-      return ok({ device_code: deviceCode, user_code: userCode, verification_uri: verification,
-        verification_uri_complete: `${verification}?user_code=${userCode}`, expires_in: this.deviceExpiresIn, interval: this.deviceInterval });
+      const verification = `${this.url}/oauth/device`;
+      return oauth(200, {
+        device_code: deviceCode, user_code: userCode, verification_uri: verification,
+        verification_uri_complete: `${verification}?user_code=${userCode}`, expires_in: this.deviceExpiresIn,
+        ...(this.deviceInterval === undefined ? {} : { interval: this.deviceInterval }),
+      });
     }
-    // The browser approves using only the short public code, never the secret.
-    if (path === '/auth/cli/device' && url.searchParams.has('user_code')) {
+    // The fake browser approves using only the short public code, never the device code.
+    if (path === '/oauth/device' && url.searchParams.has('user_code')) {
       const device = [...this.devices.values()].find((d) => d.userCode === url.searchParams.get('user_code'));
       if (!device || device.state !== 'pending') return fail(400, 'invalid_code');
       if (req.method === 'POST') device.state = body?.decision === 'deny' ? 'denied' : 'approved';
       return ok({ user_code: device.userCode, state: device.state });
     }
-    if (path === '/auth/cli/device/cancel' && req.method === 'POST') {
-      if (this.deviceCancelGate) await this.deviceCancelGate;
-      const device = this.devices.get(body?.device_code);
-      if (device) {
-        if (device.issuedKey) this.tokens.delete(device.issuedKey);
-        device.state = 'cancelled'; this.cancelledDevices += 1;
+    if (path === '/oauth/token' && req.method === 'POST') {
+      if (body?.client_id !== CLI_CLIENT_ID) return oauth(401, { error: 'invalid_client' });
+      if (body.grant_type === 'urn:ietf:params:oauth:grant-type:device_code') {
+        if (this.devicePollGate) await this.devicePollGate;
+        if (this.dropDevicePolls > 0) { this.dropDevicePolls -= 1; req.socket.destroy(); return; }
+        const scripted = this.devicePollErrors.shift();
+        if (scripted) {
+          if (scripted.retryAfter) res.setHeader('Retry-After', scripted.retryAfter);
+          return oauth(scripted.status ?? 400, { error: scripted.code });
+        }
+        const device = this.devices.get(body.device_code);
+        if (!device || device.state === 'redeemed') return oauth(400, { error: 'invalid_grant' });
+        if (device.state === 'pending') return oauth(400, { error: 'authorization_pending' });
+        if (device.state === 'denied') return oauth(400, { error: 'access_denied' });
+        device.state = 'redeemed';
+        this.redeemed += 1;
+        return oauth(200, this.issueTokens(`grant-${this.nextId++}`, this.nextUser));
       }
-      return ok({ cancelled: true });
+      if (body.grant_type === 'refresh_token') {
+        if (this.refreshGate) await this.refreshGate;
+        const rt = this.refreshTokens.get(body.refresh_token);
+        if (!rt || this.revokedGrants.has(rt.grant)) return oauth(400, { error: 'invalid_grant' });
+        if (rt.used) {
+          this.revokeGrant(rt.grant); // reuse detection, like oidc-provider
+          return oauth(400, { error: 'invalid_grant' });
+        }
+        rt.used = true;
+        this.refreshed += 1;
+        return oauth(200, this.issueTokens(rt.grant, rt.user));
+      }
+      return oauth(400, { error: 'unsupported_grant_type' });
     }
-    if (path === '/auth/cli/device/token' && req.method === 'POST') {
-      if (this.devicePollGate) await this.devicePollGate;
-      if (this.dropDevicePolls > 0) { this.dropDevicePolls -= 1; req.socket.destroy(); return; }
-      const scripted = this.devicePollErrors.shift();
-      if (scripted) {
-        if (scripted.retryAfter) res.setHeader('Retry-After', scripted.retryAfter);
-        return fail(scripted.status ?? 400, scripted.code);
-      }
-      const device = this.devices.get(body?.device_code);
-      if (!device || device.state === 'cancelled' || device.state === 'redeemed') return fail(400, 'invalid_grant');
-      if (device.state === 'pending') return fail(400, 'authorization_pending');
-      if (device.state === 'denied') return fail(400, 'access_denied');
-      device.state = 'redeemed';
-      device.issuedKey = this.nextKey.key;
-      this.redeemed += 1;
-      this.tokens.set(this.nextKey.key, { user: this.nextKey.user, keyId: this.nextKey.id });
-      return ok({ ...this.nextKey });
+    if (path === '/oauth/revoke' && req.method === 'POST') {
+      if (this.revocationGate) await this.revocationGate;
+      if (this.failRevocations) return oauth(500, { error: 'server_error' });
+      this.revocations += 1;
+      const rt = this.refreshTokens.get(body?.token);
+      if (rt) this.revokeGrant(rt.grant);
+      res.writeHead(200);
+      res.end();
+      return;
     }
 
     const auth = req.headers.authorization ?? '';

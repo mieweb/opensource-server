@@ -45,8 +45,8 @@ function asExternalUrl(target: string): string | null {
     return null;
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-  // Same-origin server routes (e.g. the CLI login handoff at
-  // /api/v1/auth/cli/callback, the OAuth consent page at /oauth/authorize)
+  // Same-origin server routes (e.g. the OAuth consent page at
+  // /oauth/interaction, which `mieweb login` and MCP clients pass through)
   // aren't SPA pages — they need a real navigation. Match the segment under
   // any path prefix (a Manager behind a base path).
   if (url.origin === window.location.origin && /(^|\/)(api\/v1|oauth)(\/|$)/.test(url.pathname)) return url.href;

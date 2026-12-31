@@ -44,7 +44,7 @@ For the full list of available endpoints, request and response schemas, and a "T
 
 ## Authorized Apps
 
-The **Authorized apps** section on the same page lists applications you signed in to with OAuth, such as MCP clients that connected with only the server URL (see [MCP Server](../mcp-server.md)). Each row shows the application name, the site that identifies it, where it redirects after sign-in, and when it was last used.
+The **Authorized apps** section on the same page lists applications you signed in to with OAuth, such as MCP clients that connected with only the server URL (see [MCP Server](../mcp-server.md)), and each `mieweb login` ([mieweb CLI](../mieweb-cli-deploy.md#authentication)). Each row shows the application name, the site that identifies it (`os.mieweb.org` for `mieweb login`), where it redirects after sign-in, and when it was last used. That site published the application's details; it doesn't prove who ran it. Anyone can start a `mieweb login` or other command-line sign-in, so only trust rows you created yourself.
 
 Click **Revoke** to cut an application off immediately: its next request is rejected and it has to sign in again. Admins can switch on **All users** to see and revoke every user's authorized apps.
 

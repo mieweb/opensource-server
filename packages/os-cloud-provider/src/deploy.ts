@@ -330,7 +330,7 @@ export interface ProviderDeps {
 }
 
 export async function clientFor(ctx: DeployContext, deps: ProviderDeps, instanceUrl: string): Promise<ManagerClient> {
-  const tok = await resolveToken(deps.env, instanceUrl);
+  const tok = await resolveToken(deps.env, instanceUrl, deps.fetch);
   return new ManagerClient({ instanceUrl, token: tok?.token ?? null, target: ctx.target, signal: ctx.signal, fetch: deps.fetch });
 }
 

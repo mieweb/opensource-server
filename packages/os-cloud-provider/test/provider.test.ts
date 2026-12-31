@@ -136,7 +136,8 @@ describe('exec', () => {
     const h = harness({ targetConfig: { instanceUrl: fake.url, siteId: 1 } });
     const credentialEnv = { MIEWEB_OS_CREDENTIALS: join(appRoot, 'creds.json') };
     await writeCredential(credentialEnv, fake.url, {
-      token: TOKEN, apiKeyId: 'test', savedAt: new Date().toISOString(),
+      accessToken: TOKEN, refreshToken: 'refresh', expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      tokenEndpoint: `${fake.url}/oauth/token`, savedAt: new Date().toISOString(),
     });
     const calls: Request[] = [];
     const p = provider({ ...credentialEnv, MIEWEB_OS_TOKEN: undefined, MIEWEB_OS_URL: undefined }, {
@@ -594,53 +595,45 @@ describe('whoami', () => {
 });
 
 describe('login / logout', () => {
-  /** Browser approval stays entirely on Manager, as it would on a phone. */
-  async function browser(url: string): Promise<void> {
-    const page = await fetch(url);
+  /** Browser approval stays entirely on the Manager, as it would on a phone. */
+  async function browser(url: string, userCode: string): Promise<void> {
+    const typed = `${url}?user_code=${userCode}`;
+    const page = await fetch(typed);
     assert.equal(page.status, 200);
-    const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const response = await fetch(typed, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(response.status, 200);
   }
 
-  test('device approval stores the key per instance; whoami and logout retain existing behavior', async () => {
+  test('device sign-in stores an OAuth login per instance; whoami and logout use it', async () => {
     const creds = join(dir, 'login-creds.json');
     const env = { MIEWEB_OS_TOKEN: '', MIEWEB_OS_CREDENTIALS: creds };
     let opened = '';
+    let userCode = '';
     let time = 0;
     let browserDone = Promise.resolve();
     const waits: number[] = [];
     const p = provider(env, { login: {
       now: () => time,
       sleep: async (ms) => { await browserDone; waits.push(ms); time += ms; },
-      openBrowser: (url) => { opened = url; browserDone = browser(url); },
+      openBrowser: (url, code) => { opened = url; userCode = code; browserDone = browser(url, code); },
     } });
     const h = harness({ argv: ['--instance', `${fake.url}/`] });
     await p.login!(h.ctx);
-    const url = new URL(opened);
-    assert.equal(url.pathname, '/api/v1/auth/cli/device');
-    assert.equal(url.searchParams.size, 1);
-    const userCode = url.searchParams.get('user_code')!;
-    assert.match(userCode, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
-    assert.ok(h.logs.some((l) => l.includes(`Confirmation code: ${userCode}`)));
-    assert.ok(h.logs.some((l) => l.includes('compare this code')));
-    const deviceCode = fake.requests.find((r) => r.path === '/auth/cli/device/token')!.body.device_code;
-    assert.match(deviceCode, /^[A-Za-z0-9_-]{43}$/);
-    assert.ok(!h.logs.join('').includes(deviceCode));
-    assert.ok(!opened.includes(deviceCode));
-    assert.ok(!fake.requests.some((r) => r.path.includes('/callback')));
-    assert.match(fake.requests.find((r) => r.path === '/auth/cli/device')!.body.client, /^mieweb-cli@/);
+    assert.equal(opened, `${fake.url}/oauth/device`);
+    assert.ok(h.logs.some((l) => l.includes(`enter the code: ${userCode}`)));
+    assert.ok(h.logs.some((l) => l.includes('Check that the page is on your Manager')));
+    assert.ok(!fake.requests.some((r) => r.path.includes('/auth/cli')));
     assert.deepEqual(waits, [5000]);
     const stored = JSON.parse(await readFile(creds, 'utf8'));
     assert.deepEqual(Object.keys(stored.instances), [fake.url]);
-    assert.equal(stored.instances[fake.url].token, 'minted-key');
-    assert.equal(stored.instances[fake.url].apiKeyId, 'key-2');
+    assert.equal(stored.instances[fake.url].user, 'alice');
     assert.equal((await stat(creds)).mode & 0o777, 0o600);
     assert.deepEqual(await p.whoami!(harness().ctx), { authenticated: true, account: 'alice', method: 'login' });
-    fake.nextKey = { key: 'minted-key-2', id: 'key-3', user: 'alice' };
+    const [first] = fake.liveGrants();
     await p.login!(h.ctx);
-    assert.equal(fake.tokens.has('minted-key'), false);
+    assert.ok(fake.revokedGrants.has(first!), 'a new login ends the previous one');
     await p.logout!(harness().ctx);
-    assert.equal(fake.tokens.has('minted-key-2'), false);
+    assert.deepEqual(fake.liveGrants(), []);
     assert.deepEqual(JSON.parse(await readFile(creds, 'utf8')).instances, {});
     assert.deepEqual(await p.whoami!(harness().ctx), { authenticated: false });
   });

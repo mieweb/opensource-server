@@ -14,7 +14,7 @@ Example config: [`examples/mieweb.jsonc`](examples/mieweb.jsonc).
 | `destroy` | `delete_container` (the `/mnt/data` volume is retained) |
 | `exec` | Sends the executable and each argument directly to the Manager for a running container. Returns the guest exit status and separate stdout and stderr bytes. |
 | `whoami` | `get_session` |
-| `login` / `logout` | `/api/v1/auth/cli/device` browser approval and outbound HTTPS token polling / `delete_api_key` |
+| `login` / `logout` | OAuth device authorization grant (RFC 8628) against the Manager's `/oauth` server, as `https://os.mieweb.org/oauth/mieweb-cli.json` (shipped with every Manager) / token revocation (RFC 7009) |
 | `tail` | `get_container` for the SSH port, then `sudo journalctl -u app.service -f` over SSH (`-n/--lines N`, `--no-follow`, `--since <time>`) |
 | `dev` | not implemented (there's no remote dev mode) |
 
@@ -36,18 +36,26 @@ may differ. This applies to admins as well as owners. Use
 unpublished. If the connection drops before the result arrives, check the
 guest before retrying a command that changes state.
 
-`login` prints a short verification code and a Manager URL. Open the URL on
-any device, including a phone while the CLI runs on a server over SSH. Check
-the Manager address and compare the browser's code with your terminal before
-approving. The CLI opens no listener; it waits through outbound HTTPS requests
-and retrieves the key using a separate private device credential. Requests
-expire after five minutes and create no key until redeemed by the CLI. The
-Manager must support the device login endpoints; update an older Manager or
-use `MIEWEB_OS_TOKEN` with an API key created in the Manager UI.
+`login` prints a Manager URL and a short code; like `gh`, you type the code on
+that page. Open it on any device, including a phone while the CLI runs on a
+server over SSH, then approve **mieweb CLI**. The CLI never opens a link with
+the code filled in (the Manager ignores one anyway). It opens no listener: it finds
+the Manager's endpoints through OAuth discovery (they must be on the Manager's
+own origin), then polls the token endpoint over outbound HTTPS. The device
+code never reaches the browser. Requests expire after ten minutes. A Manager
+without device sign-in gets upgrade guidance; use `MIEWEB_OS_TOKEN` with an API
+key created in the Manager UI instead.
 
-Device cancellation is for failed or interrupted login attempts. While Manager
-retains the request, cancelling after redemption revokes the issued API key;
-clients must stop cancellation cleanup once the credential is successfully saved.
+The login is an access token (1 hour) and a rotating refresh token, saved per
+instance in `~/.mieweb/os.json`. Requests refresh the access token shortly
+before it expires, and once more after a 401. Refresh tokens are single use and
+the Manager revokes a login whose refresh token is presented twice, so a
+refresh holds the cache's lock file and re-reads the cache first: parallel
+`mieweb` commands refresh once. A login revoked on the Manager (Authorized
+apps) is removed from the cache on the next refresh. `logout`, and logging in
+again, revoke the previous login. Tokens received but not saved (an
+interrupted login) are revoked. A login saved by an older CLI (an API key)
+is ignored; run `login` again.
 
 ## Development
 

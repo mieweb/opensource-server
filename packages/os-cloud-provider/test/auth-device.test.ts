@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import type { DeployContext } from '@mieweb/deploy-contract';
 import { createProvider, type ProviderOptions } from '../src/index.ts';
+import { readCredential, type StoredCredential } from '../src/credentials.ts';
+import { loginTokenSource } from '../src/tokens.ts';
+import { CLI_CLIENT_ID } from '../src/oauth.ts';
 import { FakeManager } from './fake-manager.ts';
 
 let fake: FakeManager;
@@ -19,18 +22,27 @@ function context() {
   const logs: string[] = [];
   const abort = new AbortController();
   const ctx: DeployContext = { root: dir, target: 'mieweb', manifest: {}, targetConfig: {}, argv: [], signal: abort.signal,
-    logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m), error: (m) => logs.push(m) } };
+    logger: { info: (m) => logs.push(m), warn: (m) => logs.push(`warn:${m}`), error: (m) => logs.push(m) } };
   return { ctx, logs, abort };
 }
 
-function provider(options: ProviderOptions = {}, credentials = join(dir, 'credentials.json')) {
-  return createProvider({ MIEWEB_OS_URL: fake.url, MIEWEB_OS_CREDENTIALS: credentials, MIEWEB_OS_TOKEN: '' }, options);
+const credentialsFile = () => join(dir, 'credentials.json');
+const env = (credentials = credentialsFile()) => ({ MIEWEB_OS_URL: fake.url, MIEWEB_OS_CREDENTIALS: credentials, MIEWEB_OS_TOKEN: '' });
+
+function provider(options: ProviderOptions = {}, credentials = credentialsFile()) {
+  return createProvider(env(credentials), options);
 }
 
-async function browser(url: string, decision = 'approve') {
-  const page = await fetch(url);
+async function stored(credentials = credentialsFile()) {
+  return JSON.parse(await readFile(credentials, 'utf8')).instances[fake.url];
+}
+
+/** The fake Manager's browser approval: the user types the public user code. */
+async function browser(url: string, userCode: string, decision = 'approve') {
+  const typed = `${url}?user_code=${userCode}`;
+  const page = await fetch(typed);
   assert.equal(page.status, 200);
-  const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision }) });
+  const response = await fetch(typed, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision }) });
   assert.equal(response.status, 200);
 }
 
@@ -43,22 +55,56 @@ function fastLogin(decision: 'approve' | 'deny' | 'pending' = 'approve') {
   return { waits, opened, hooks: {
     now: () => time,
     sleep: async (ms: number, signal: AbortSignal) => { signal.throwIfAborted(); await browserDone; waits.push(ms); time += ms; },
-    openBrowser: (url: string) => { opened.push(url); if (decision !== 'pending') browserDone = browser(url, decision); },
+    openBrowser: (url: string, userCode: string) => { opened.push(url); if (decision !== 'pending') browserDone = browser(url, userCode, decision); },
   } };
 }
 
-function rewriteStart(patch: Record<string, unknown>): typeof fetch {
+const isPoll = (r: { path: string; body?: any }) => r.path === '/oauth/token' && r.body?.grant_type?.endsWith('device_code');
+
+/** Rewrite one JSON response (by request path) before the CLI sees it. */
+function rewrite(pathname: string, patch: Record<string, unknown>): typeof fetch {
   return async (input, init) => {
     const req = new Request(input, init);
     const response = await fetch(req, init);
-    if (req.method === 'POST' && new URL(req.url).pathname.endsWith('/cli/device')) {
-      const body = await response.json() as { data: Record<string, unknown> };
-      Object.assign(body.data, patch);
-      return Response.json(body);
+    if (new URL(req.url).pathname === pathname) {
+      const body = await response.json() as Record<string, unknown>;
+      return Response.json({ ...body, ...patch }, { status: response.status });
     }
     return response;
   };
 }
+
+/** Log in through the fake browser; returns the provider. */
+async function loggedIn(options: ProviderOptions = {}, credentials = credentialsFile()) {
+  const p = provider({ ...options, login: fastLogin().hooks }, credentials);
+  await p.login!(context().ctx);
+  return p;
+}
+
+// --- login -----------------------------------------------------------------------------------
+
+test('device login: the browser opens the plain code page, the code is printed to type; the login is saved as OAuth tokens', async () => {
+  const fast = fastLogin();
+  const h = context();
+  await provider({ login: fast.hooks }).login!(h.ctx);
+
+  assert.equal(fast.opened[0], `${fake.url}/oauth/device`);
+  const userCode = [...fake.devices.values()][0]!.userCode;
+  assert.match(userCode, /^[A-Z]{4}-[A-Z]{4}$/);
+  assert.ok(h.logs.some((l) => l.includes(`Open ${fake.url}/oauth/device`) && l.includes(`enter the code: ${userCode}`)));
+  const start = fake.requests.find((r) => r.path === '/oauth/device/auth')!;
+  assert.deepEqual(start.body, { client_id: CLI_CLIENT_ID, scope: 'full_access' });
+  const deviceCode = fake.requests.find(isPoll)!.body.device_code;
+  assert.ok(!h.logs.join('').includes(deviceCode));
+  assert.ok(!fast.opened[0]!.includes(deviceCode));
+
+  const cred = await stored();
+  assert.deepEqual(Object.keys(cred).sort(), ['accessToken', 'expiresAt', 'refreshToken', 'revocationEndpoint', 'savedAt', 'tokenEndpoint', 'user']);
+  assert.equal(cred.user, 'alice');
+  assert.equal(cred.tokenEndpoint, `${fake.url}/oauth/token`);
+  assert.ok(Date.parse(cred.expiresAt) > Date.now() + 3500_000);
+  assert.ok(h.logs.some((l) => l.includes(`Logged in to ${fake.url} as alice`)));
+});
 
 test('pending and slow_down honor increasing server intervals', async () => {
   const fast = fastLogin();
@@ -67,6 +113,14 @@ test('pending and slow_down honor increasing server intervals', async () => {
   await provider({ login: fast.hooks }).login!(context().ctx);
   assert.deepEqual(fast.waits, [7000, 7000, 12000]);
   assert.equal(fake.redeemed, 1);
+});
+
+test('without an advertised interval the CLI polls every 5 seconds (RFC 8628)', async () => {
+  const fast = fastLogin();
+  fake.deviceInterval = undefined;
+  fake.devicePollErrors = [{ code: 'authorization_pending' }];
+  await provider({ login: fast.hooks }).login!(context().ctx);
+  assert.deepEqual(fast.waits, [5000, 5000]);
 });
 
 test('network failures back off exponentially and pending restores the server interval', async () => {
@@ -79,41 +133,39 @@ test('network failures back off exponentially and pending restores the server in
 
 test('poll rate limits honor Retry-After', async () => {
   const fast = fastLogin();
-  fake.devicePollErrors = [{ code: 'rate_limited', status: 429, retryAfter: '30' }];
+  fake.devicePollErrors = [{ code: 'temporarily_unavailable', status: 429, retryAfter: '30' }];
   await provider({ login: fast.hooks }).login!(context().ctx);
   assert.deepEqual(fast.waits, [5000, 30000]);
 });
 
-test('denial never stores or redeems a credential', async () => {
+test('denial never stores a credential', async () => {
   const fast = fastLogin('deny');
   await assert.rejects(provider({ login: fast.hooks }).login!(context().ctx), /denied/);
   assert.equal(fake.redeemed, 0);
-  await assert.rejects(readFile(join(dir, 'credentials.json')), { code: 'ENOENT' });
+  await assert.rejects(readFile(credentialsFile()), { code: 'ENOENT' });
 });
 
 test('server expiry and used/invalid requests stop polling', async () => {
   for (const [code, message] of [['expired_token', /expired/], ['invalid_grant', /invalid or already used/]] as const) {
     const fast = fastLogin('pending');
     fake.devicePollErrors = [{ code }];
-    const before = fake.requests.filter((r) => r.path === '/auth/cli/device/token').length;
+    const before = fake.requests.filter(isPoll).length;
     await assert.rejects(provider({ login: fast.hooks }).login!(context().ctx), message);
-    assert.equal(fake.requests.filter((r) => r.path === '/auth/cli/device/token').length, before + 1);
+    assert.equal(fake.requests.filter(isPoll).length, before + 1);
   }
   assert.equal(fake.redeemed, 0);
 });
 
-test('server expiry and overall deadlines limit waiting and cancel abandoned requests', async () => {
+test('the code lifetime and the overall deadline limit waiting', async () => {
   const fast = fastLogin('pending');
   fake.deviceExpiresIn = 12;
   await assert.rejects(provider({ login: fast.hooks }).login!(context().ctx), /Timed out/);
   assert.deepEqual(fast.waits, [5000, 5000, 2000]);
-  assert.equal(fake.cancelledDevices, 1);
   const shorter = fastLogin('pending');
-  fake.deviceExpiresIn = 300;
+  fake.deviceExpiresIn = 600;
   await assert.rejects(provider({ login: { ...shorter.hooks, timeoutMs: 7000 } }).login!(context().ctx), /Timed out/);
   assert.deepEqual(shorter.waits, [5000, 2000]);
   assert.equal(fake.redeemed, 0);
-  assert.equal(fake.cancelledDevices, 2);
 });
 
 test('an already-fired abort makes no requests', async () => {
@@ -123,90 +175,125 @@ test('an already-fired abort makes no requests', async () => {
   assert.equal(fake.requests.length, 0);
 });
 
-test('Ctrl-C aborts an in-flight poll and cleanup uses an independent signal', async () => {
+test('Ctrl-C aborts an in-flight poll', async () => {
   const fast = fastLogin('pending');
   let release!: () => void;
   fake.devicePollGate = new Promise((resolve) => { release = resolve; });
   const h = context();
   const p = provider({ login: fast.hooks, fetch: async (input, init) => {
     const req = new Request(input, init);
-    if (new URL(req.url).pathname.endsWith('/device/token')) setTimeout(() => h.abort.abort(new Error('user cancelled')), 20);
+    if (new URL(req.url).pathname === '/oauth/token') setTimeout(() => h.abort.abort(new Error('user cancelled')), 20);
     return fetch(req, init);
   } });
   try { await assert.rejects(p.login!(h.ctx), /user cancelled/); } finally { release(); }
-  assert.equal(fake.cancelledDevices, 1);
   assert.equal(fake.redeemed, 0);
 });
 
-test('overall timeout aborts a stalled request and cleanup failure preserves the timeout', async () => {
-  let releasePoll!: () => void;
-  let releaseCancel!: () => void;
-  fake.devicePollGate = new Promise((resolve) => { releasePoll = resolve; });
-  fake.deviceCancelGate = new Promise((resolve) => { releaseCancel = resolve; });
+test('the overall timeout aborts a stalled request', async () => {
+  let release!: () => void;
+  fake.devicePollGate = new Promise((resolve) => { release = resolve; });
   const started = Date.now();
   try {
     await assert.rejects(provider({ login: { timeoutMs: 100, sleep: async () => {}, openBrowser: () => {} } }).login!(context().ctx), /Timed out/);
-  } finally { releasePoll(); releaseCancel(); }
-  assert.ok(Date.now() - started < 3000, 'cleanup has its own bounded timeout');
+  } finally { release(); }
+  assert.ok(Date.now() - started < 3000);
   assert.equal(fake.redeemed, 0);
 });
 
-test('response-time abort revokes a newly issued key before it can be left untracked', async () => {
+test('tokens received just before Ctrl-C are revoked, not left as a login nobody holds', async () => {
   const fast = fastLogin();
   const h = context();
   const p = provider({ login: fast.hooks, fetch: async (input, init) => {
     const req = new Request(input, init);
     const response = await fetch(req, init);
-    if (new URL(req.url).pathname.endsWith('/device/token')) h.abort.abort(new Error('user cancelled'));
-    return response;
+    if (new URL(req.url).pathname !== '/oauth/token') return response;
+    const body = await response.text();
+    h.abort.abort(new Error('user cancelled'));
+    return new Response(body, response);
   } });
   await assert.rejects(p.login!(h.ctx), /user cancelled/);
   assert.equal(fake.redeemed, 1);
-  assert.equal(fake.cancelledDevices, 1);
-  assert.equal(fake.tokens.has('minted-key'), false);
-  await assert.rejects(readFile(join(dir, 'credentials.json')), { code: 'ENOENT' });
+  assert.equal(fake.revocations, 1);
+  assert.deepEqual(fake.liveGrants(), []);
+  await assert.rejects(readFile(credentialsFile()), { code: 'ENOENT' });
 });
 
-test('credential-cache write failure revokes the delivered key', async () => {
-  await writeFile(join(dir, 'credentials.json'), 'invalid json');
-  const fast = fastLogin();
-  await assert.rejects(provider({ login: fast.hooks }).login!(context().ctx), /not valid JSON/);
+test('a credential-cache write failure revokes the delivered login', async () => {
+  await writeFile(credentialsFile(), 'invalid json');
+  await assert.rejects(provider({ login: fastLogin().hooks }).login!(context().ctx), /not valid JSON/);
   assert.equal(fake.redeemed, 1);
-  assert.equal(fake.tokens.has('minted-key'), false);
-  assert.equal(fake.cancelledDevices, 1);
+  assert.deepEqual(fake.liveGrants(), []);
 });
 
-test('old Managers fail with upgrade/API-key guidance and never use localhost callbacks', async () => {
-  fake.noDeviceAuth = true;
+test('Managers without device sign-in fail with upgrade/API-key guidance and open no browser', async () => {
+  for (const setup of [() => { fake.noOAuth = true; }, () => { fake.noDeviceAuth = true; }]) {
+    fake.noOAuth = false;
+    fake.noDeviceAuth = false;
+    setup();
+    const fast = fastLogin();
+    await assert.rejects(provider({ login: fast.hooks }).login!(context().ctx), /Upgrade the Manager.*MIEWEB_OS_TOKEN/);
+    assert.deepEqual(fast.opened, []);
+  }
+});
+
+test('a Manager refusing the CLI client gives upgrade guidance', async () => {
   const fast = fastLogin();
-  await assert.rejects(provider({ login: fast.hooks }).login!(context().ctx), /Upgrade the Manager.*MIEWEB_OS_TOKEN/);
+  const p = provider({ login: fast.hooks, fetch: async (input, init) => {
+    const req = new Request(input, init);
+    if (new URL(req.url).pathname === '/oauth/device/auth') return Response.json({ error: 'unauthorized_client' }, { status: 400 });
+    return fetch(req, init);
+  } });
+  await assert.rejects(p.login!(context().ctx), /Upgrade the Manager/);
   assert.deepEqual(fast.opened, []);
-  assert.ok(!fake.requests.some((r) => r.path.includes('/callback')));
 });
 
-test('unsafe browser URLs and malformed device responses never open a browser or log secrets', async () => {
-  for (const patch of [
-    { verification_uri_complete: 'https://attacker.example/api/v1/auth/cli/device?user_code=AAAA-BBBB' },
-    { verification_uri: `${fake.url}/other/api/v1/auth/cli/device` },
-    { verification_uri_complete: `${fake.url}/api/v1/auth/cli/device?user_code=AAAA-BBBB&device_code=secret` },
-    { user_code: 'malformed' },
-    { expires_in: 0 },
-  ]) {
+test('endpoints or browser URLs off the Manager origin, and malformed device responses, are refused', async () => {
+  const cases: [string, Record<string, unknown>][] = [
+    ['/.well-known/oauth-authorization-server', { token_endpoint: 'https://attacker.example/oauth/token' }],
+    ['/.well-known/oauth-authorization-server', { device_authorization_endpoint: 'https://attacker.example/device' }],
+    ['/.well-known/oauth-authorization-server', { revocation_endpoint: 'javascript:alert(1)' }],
+    ['/oauth/device/auth', { verification_uri: 'https://attacker.example/oauth/device' }],
+    ['/oauth/device/auth', { verification_uri: 'not a url' }],
+    ['/oauth/device/auth', { user_code: 'malformed' }],
+    ['/oauth/device/auth', { expires_in: 0 }],
+    ['/oauth/device/auth', { device_code: 'has spaces in it' }],
+  ];
+  for (const [path, patch] of cases) {
     const fast = fastLogin();
     const h = context();
-    await assert.rejects(provider({ login: fast.hooks, fetch: rewriteStart(patch) }).login!(h.ctx), /invalid|unsafe/);
+    await assert.rejects(provider({ login: fast.hooks, fetch: rewrite(path, patch) }).login!(h.ctx), /invalid|unsafe/, JSON.stringify(patch));
     assert.deepEqual(fast.opened, []);
-    assert.ok(!h.logs.join('').includes('secret'));
   }
   assert.equal(fake.redeemed, 0);
 });
 
-test('malformed success envelopes and HTTP redirects are rejected', async () => {
-  for (const response of [Response.json({ unexpected: 'response' }), new Response(null, { status: 302, headers: { Location: 'https://attacker.example' } })]) {
+test('the browser link carries nothing: a query on it is refused, verification_uri_complete is never opened', async () => {
+  const withQuery = fastLogin();
+  const p = provider({ login: withQuery.hooks, fetch: async (input, init) => {
+    const req = new Request(input, init);
+    const response = await fetch(req, init);
+    if (new URL(req.url).pathname === '/oauth/device/auth') {
+      const body = await response.json() as Record<string, string>;
+      return Response.json({ ...body, verification_uri: `${body.verification_uri}?device_code=${body.device_code}` });
+    }
+    return response;
+  } });
+  await assert.rejects(p.login!(context().ctx), /unsafe/);
+  assert.deepEqual(withQuery.opened, []);
+
+  const fast = fastLogin();
+  await provider({ login: fast.hooks, fetch: rewrite('/oauth/device/auth', {
+    verification_uri_complete: 'https://attacker.example/oauth/device?user_code=BBBB-CCCC',
+  }) }).login!(context().ctx);
+  assert.deepEqual(fast.opened, [`${fake.url}/oauth/device`]);
+});
+
+test('non-JSON and redirect answers to the device request are rejected', async () => {
+  for (const response of [new Response('<html>', { status: 200 }), new Response(null, { status: 302, headers: { Location: 'https://attacker.example' } })]) {
     const fast = fastLogin();
     const p = provider({ login: fast.hooks, fetch: async (input, init) => {
       const req = new Request(input, init);
-      if (new URL(req.url).pathname.endsWith('/cli/device')) return response.clone();
+      if (new URL(req.url).pathname === '/oauth/device/auth') return response.clone();
       return fetch(req, init);
     } });
     await assert.rejects(p.login!(context().ctx), /invalid device sign-in response|could not start/);
@@ -214,7 +301,7 @@ test('malformed success envelopes and HTTP redirects are rejected', async () => 
   }
 });
 
-test('concurrent logins keep browser decisions and private polling codes isolated', async () => {
+test('concurrent logins keep browser decisions and device codes isolated', async () => {
   const yes = fastLogin();
   const no = fastLogin('deny');
   const outcomes = await Promise.allSettled([
@@ -223,53 +310,16 @@ test('concurrent logins keep browser decisions and private polling codes isolate
   ]);
   assert.equal(outcomes[0]!.status, 'fulfilled');
   assert.equal(outcomes[1]!.status, 'rejected');
-  assert.notEqual(yes.opened[0], no.opened[0]);
-  const secrets = fake.requests.filter((r) => r.path === '/auth/cli/device/token').map((r) => r.body.device_code);
-  assert.equal(new Set(secrets).size, 2);
+  assert.equal(new Set(fake.requests.filter(isPoll).map((r) => r.body.device_code)).size, 2);
   assert.equal(fake.redeemed, 1);
 });
 
-test('a selected Manager base path is retained in API calls and browser approval', async () => {
-  const h = context();
-  const ctx = { ...h.ctx, argv: ['--instance', `${fake.url}/manager`] };
-  let time = 0;
-  let browserDone = Promise.resolve();
-  const seen: string[] = [];
-  const p = provider({ login: {
-    now: () => time,
-    sleep: async (ms) => { await browserDone; time += ms; },
-    openBrowser: (url) => {
-      assert.equal(new URL(url).pathname, '/manager/api/v1/auth/cli/device');
-      browserDone = browser(url.replace('/manager/api/', '/api/'));
-    },
-  }, fetch: async (input, init) => {
-    const req = new Request(input, init);
-    const url = new URL(req.url);
-    seen.push(url.pathname);
-    assert.ok(url.pathname.startsWith('/manager/api/v1/'));
-    url.pathname = url.pathname.replace(/^\/manager/, '');
-    const response = await fetch(new Request(url, req), init);
-    if (req.method === 'POST' && url.pathname.endsWith('/cli/device')) {
-      const body = await response.json() as { data: Record<string, unknown> };
-      for (const field of ['verification_uri', 'verification_uri_complete']) {
-        body.data[field] = String(body.data[field]).replace('/api/', '/manager/api/');
-      }
-      return Response.json(body);
-    }
-    return response;
-  } });
-  await p.login!(ctx);
-  assert.ok(seen.includes('/manager/api/v1/auth/cli/device/token'));
-  const stored = JSON.parse(await readFile(join(dir, 'credentials.json'), 'utf8'));
-  assert.equal(stored.instances[`${fake.url}/manager`].token, 'minted-key');
-});
-
-test('start rate limits provide retry guidance without opening a browser', async () => {
+test('start rate limits give retry guidance without opening a browser', async () => {
   const fast = fastLogin();
   const p = provider({ login: fast.hooks, fetch: async (input, init) => {
     const req = new Request(input, init);
-    if (new URL(req.url).pathname.endsWith('/cli/device')) {
-      return Response.json({ error: { code: 'rate_limited', message: 'private response body' } }, { status: 429, headers: { 'Retry-After': '20' } });
+    if (new URL(req.url).pathname === '/oauth/device/auth') {
+      return Response.json({ error: 'temporarily_unavailable' }, { status: 429, headers: { 'Retry-After': '20' } });
     }
     return fetch(req, init);
   } });
@@ -277,76 +327,127 @@ test('start rate limits provide retry guidance without opening a browser', async
   assert.deepEqual(fast.opened, []);
 });
 
-test('a saved login succeeds after its sign-in deadline while stalled old-key cleanup aborts separately', async () => {
-  const first = fastLogin();
-  await provider({ login: first.hooks }).login!(context().ctx);
-  fake.nextKey = { key: 'replacement-key', id: 'replacement-id', user: 'alice' };
+test('logging in again ends the previous login; a stalled revocation aborts on its own budget', async () => {
+  await loggedIn();
+  const firstToken = (await stored()).accessToken;
   let release!: () => void;
-  fake.revokeGate = new Promise((resolve) => { release = resolve; });
+  fake.revocationGate = new Promise((resolve) => { release = resolve; });
   const h = context();
   let time = 0;
   let browserDone = Promise.resolve();
-  let deleteStarted = 0;
-  let deleteSignal: AbortSignal | undefined;
-  let savedBeforeDelete = false;
+  let revokeStarted = 0;
+  let savedBeforeRevoke = false;
   const p = provider({ login: {
     timeoutMs: 1000,
     revokeTimeoutMs: 600,
     now: () => time,
     sleep: async () => { await browserDone; },
-    openBrowser: (url) => { browserDone = browser(url); },
+    openBrowser: (url, userCode) => { browserDone = browser(url, userCode); },
   }, fetch: async (input, init) => {
     const req = new Request(input, init);
-    const response = req.method === 'DELETE' ? undefined : await fetch(req, init);
-    if (req.method === 'POST' && new URL(req.url).pathname.endsWith('/cli/device')) {
-      // Leave 300 ms in the sign-in budget once the request is issued. This
-      // budget must stop governing the login as soon as the key is saved.
-      time = 700;
+    const path = new URL(req.url).pathname;
+    // Leave 300 ms of the sign-in budget once the request is issued. It must
+    // stop governing the login as soon as the new one is saved.
+    if (path === '/oauth/device/auth') time = 700;
+    if (path === '/oauth/revoke') {
+      savedBeforeRevoke = (await stored()).accessToken !== firstToken;
+      revokeStarted = Date.now();
     }
-    if (req.method === 'DELETE') {
-      const stored = JSON.parse(await readFile(join(dir, 'credentials.json'), 'utf8'));
-      savedBeforeDelete = stored.instances[fake.url].token === 'replacement-key';
-      deleteSignal = init?.signal ?? undefined;
-      deleteStarted = Date.now();
-      return fetch(req, init);
-    }
-    return response!;
+    return fetch(req, init);
   } });
   try {
     await p.login!(h.ctx);
-    assert.equal(savedBeforeDelete, true);
-    assert.equal(deleteSignal?.aborted, true, 'stalled DELETE was aborted by its cleanup budget');
-    assert.ok(Date.now() - deleteStarted >= 500, 'cleanup continued past the former sign-in budget');
-    assert.ok(Date.now() - deleteStarted < 2000, 'cleanup remains bounded');
-    assert.equal(fake.tokens.has('minted-key'), true, 'old key remains for manual deletion');
-    assert.equal(fake.tokens.has('replacement-key'), true);
-    const stored = JSON.parse(await readFile(join(dir, 'credentials.json'), 'utf8'));
-    assert.equal(stored.instances[fake.url].token, 'replacement-key');
-    assert.ok(h.logs.some((line) => line.includes('Could not revoke API key key-2') && line.includes('delete it under API Keys')));
-    assert.ok(h.logs.some((line) => line.includes('Logged in to')));
-    assert.ok(!fake.requests.some((request) => request.path === '/auth/cli/device/cancel'));
+    assert.equal(savedBeforeRevoke, true);
+    assert.ok(Date.now() - revokeStarted >= 500, 'cleanup continued past the former sign-in budget');
+    assert.ok(Date.now() - revokeStarted < 2000, 'cleanup remains bounded');
+    assert.ok(h.logs.some((l) => l.includes('Could not end the previous login') && l.includes('Authorized apps')));
+    assert.ok(h.logs.some((l) => l.includes('Logged in to')));
+    assert.equal(fake.liveGrants().length, 2, 'the old login remains for manual revocation');
   } finally { release(); }
 });
 
-test('legacy CSRF rejection gives upgrade guidance without misclassifying other errors', async () => {
-  for (const { status, code, expected } of [
-    { status: 403, code: 'csrf_invalid', expected: /Upgrade the Manager.*MIEWEB_OS_TOKEN/ },
-    { status: 403, code: 'forbidden', expected: /^The Manager could not start device sign-in\.$/ },
-    { status: 400, code: 'csrf_invalid', expected: /^The Manager could not start device sign-in\.$/ },
-  ]) {
-    const fast = fastLogin();
-    const p = provider({ login: fast.hooks, fetch: async (input, init) => {
-      const req = new Request(input, init);
-      if (req.method === 'POST' && new URL(req.url).pathname.endsWith('/cli/device')) {
-        return Response.json({ error: { code, message: 'Request blocked before routing' } }, { status });
-      }
-      return fetch(req, init);
-    } });
-    await assert.rejects(p.login!(context().ctx), (error: unknown) => {
-      assert.ok(error instanceof Error);
-      assert.match(error.message, expected);
-      return true;
-    });
-    assert.deepEqual(fast.opened, []);
-  }
+// --- using a login: refresh, revocation, logout --------------------------------------------
+
+test('an expired access token is refreshed and the rotated tokens are saved', async () => {
+  const p = await loggedIn();
+  const before = await stored();
+  fake.expireAccessTokens();
+  assert.deepEqual(await p.whoami!(context().ctx), { authenticated: true, account: 'alice', method: 'login' });
+  assert.equal(fake.refreshed, 1);
+  const after = await stored();
+  assert.notEqual(after.accessToken, before.accessToken);
+  assert.notEqual(after.refreshToken, before.refreshToken);
+  // The saved token is current: the next command doesn't refresh again.
+  await p.whoami!(context().ctx);
+  assert.equal(fake.refreshed, 1);
+});
+
+test('a token about to expire is refreshed before it is used', async () => {
+  fake.accessTokenTtl = 30;
+  const p = await loggedIn();
+  const requestsBefore = fake.requests.length;
+  await p.whoami!(context().ctx);
+  assert.equal(fake.refreshed, 1);
+  const sent = fake.requests.slice(requestsBefore).map((r) => r.path);
+  assert.deepEqual(sent, ['/oauth/token', '/session'], 'no request goes out with the stale token');
+});
+
+test('concurrent commands refresh once and never reuse a refresh token', async () => {
+  await loggedIn();
+  fake.expireAccessTokens();
+  let release!: () => void;
+  fake.refreshGate = new Promise((resolve) => { release = resolve; });
+  const cred = (await readCredential(env(), fake.url)) as StoredCredential;
+  // Separate token sources, as separate processes would have.
+  const a = loginTokenSource(env(), fake.url, cred);
+  const b = loginTokenSource(env(), fake.url, cred);
+  const both = Promise.all([a.refresh(cred.accessToken), b.refresh(cred.accessToken)]);
+  setTimeout(release, 50);
+  const [ta, tb] = await both;
+  assert.ok(ta);
+  assert.equal(ta, tb);
+  assert.equal(fake.refreshed, 1);
+  assert.equal(fake.revokedGrants.size, 0);
+});
+
+test('a login revoked on the Manager signs the CLI out', async () => {
+  const p = await loggedIn();
+  for (const grant of fake.liveGrants()) fake.revokeGrant(grant);
+  assert.deepEqual(await p.whoami!(context().ctx), { authenticated: false, method: 'login' });
+  assert.equal(await readCredential(env(), fake.url), null);
+});
+
+test('logout revokes the login on the Manager and clears the cache', async () => {
+  const p = await loggedIn();
+  const h = context();
+  await p.logout!(h.ctx);
+  assert.equal(fake.revocations, 1);
+  assert.deepEqual(fake.liveGrants(), []);
+  assert.deepEqual(JSON.parse(await readFile(credentialsFile(), 'utf8')).instances, {});
+  assert.ok(h.logs.some((l) => l.includes(`Logged out of ${fake.url}`)));
+  assert.deepEqual(await p.whoami!(context().ctx), { authenticated: false });
+});
+
+test('logout warns when the Manager cannot revoke the login', async () => {
+  const p = await loggedIn();
+  fake.failRevocations = true;
+  const h = context();
+  await p.logout!(h.ctx);
+  assert.ok(h.logs.some((l) => l.startsWith('warn:Could not end the previous login')));
+  assert.deepEqual(JSON.parse(await readFile(credentialsFile(), 'utf8')).instances, {});
+});
+
+test('an API key saved by an older CLI counts as no login and is replaced by the next one', async () => {
+  fake.addToken('legacy-key', 'alice', 'key-9');
+  await writeFile(credentialsFile(), JSON.stringify({ version: 1, instances: { [fake.url]: { token: 'legacy-key', apiKeyId: 'key-9', savedAt: new Date().toISOString() } } }));
+  const p = provider({ login: fastLogin().hooks });
+  assert.deepEqual(await p.whoami!(context().ctx), { authenticated: false });
+  await p.login!(context().ctx);
+  assert.equal(typeof (await stored()).refreshToken, 'string');
+  assert.equal(fake.tokens.has('legacy-key'), true, 'the key is left for the user to delete');
+});
+
+test('the client ID is the metadata document every Manager ships', async () => {
+  const shipped = JSON.parse(await readFile(new URL('../../../create-a-container/resources/oauth/mieweb-cli.json', import.meta.url), 'utf8'));
+  assert.equal(CLI_CLIENT_ID, shipped.client_id);
 });

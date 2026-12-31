@@ -6,6 +6,10 @@
  *
  * Only `Authorization: Bearer` is sent, no cookies, so the Manager's CSRF
  * guard skips these requests (middlewares/api.js).
+ *
+ * With an OAuth login the token comes from a TokenSource (tokens.ts): it's
+ * refreshed before it expires, and a request the Manager answers 401 is sent
+ * once more with a refreshed token (a 401 means it wasn't processed).
  */
 
 import { AuthError } from '@mieweb/deploy-contract';
@@ -14,6 +18,7 @@ import createClient, { type Client } from 'openapi-fetch';
 import pRetry from 'p-retry';
 import { LOGIN_HINT, PROVIDER_NAME } from './config.ts';
 import type { paths } from './generated/manager-api.ts';
+import type { TokenSource } from './tokens.ts';
 
 /** A non-auth error response from the Manager. */
 export class ManagerApiError extends Error {
@@ -29,7 +34,7 @@ export class ManagerApiError extends Error {
 
 export interface ClientOptions {
   instanceUrl: string;
-  token: string | null;
+  token: string | TokenSource | null;
   target: DeployTarget;
   signal?: AbortSignal;
   fetch?: typeof fetch;
@@ -44,7 +49,7 @@ export class ManagerClient {
   readonly instanceUrl: string;
   readonly target: DeployTarget;
   readonly api: ManagerApi;
-  private readonly token: string | null;
+  private readonly token: string | TokenSource | null;
   private readonly signal: AbortSignal | undefined;
 
   constructor(opts: ClientOptions) {
@@ -54,16 +59,29 @@ export class ManagerClient {
     this.signal = opts.signal;
     const base = opts.fetch ?? globalThis.fetch;
     const signal = opts.signal;
+    const source = typeof opts.token === 'object' ? opts.token : null;
+    const send = (req: Request, token: string | null): Promise<Response> => {
+      const copy = req.clone();
+      if (token) copy.headers.set('Authorization', `Bearer ${token}`);
+      return base(copy, { signal, redirect: 'manual' });
+    };
+    const attempt = async (req: Request): Promise<Response> => {
+      const token = source ? await source.get() : (opts.token as string | null);
+      const res = await send(req, token);
+      if (res.status !== 401 || !source || !token) return res;
+      const refreshed = await source.refresh(token);
+      if (!refreshed || refreshed === token) return res;
+      await res.body?.cancel();
+      return send(req, refreshed);
+    };
     this.api = createClient<paths>({
       baseUrl: `${opts.instanceUrl}/api/v1`,
-      headers: opts.token ? { Authorization: `Bearer ${opts.token}` } : {},
       // GETs are idempotent: retry them on network-level failures (a dropped
       // keep-alive socket mid job-poll shouldn't fail a deploy). Writes are
       // never retried.
-      fetch: (req: Request) => {
-        const once = (): Promise<Response> => base(req.clone(), { signal, redirect: 'manual' });
-        return req.method === 'GET' ? pRetry(once, { retries: 3, minTimeout: 500, signal }) : once();
-      },
+      fetch: (req: Request) => (req.method === 'GET'
+        ? pRetry(() => attempt(req), { retries: 3, minTimeout: 500, signal })
+        : attempt(req)),
     });
   }
 
