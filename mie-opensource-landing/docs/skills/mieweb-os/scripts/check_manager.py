@@ -5,7 +5,7 @@
 """Read-only discovery of a specified opensource-server Manager and its MCP tools."""
 import argparse
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -26,8 +26,12 @@ def credentials(args, origin):
         path = Path.home() / ".mieweb/os.json"
         if path.is_file():
             entry = json.loads(path.read_text()).get("instances", {}).get(origin, {})
-            if entry.get("token"):
-                return entry["token"]
+            if entry.get("accessToken"):
+                # Read-only: refreshing here could race the CLI for its single-use refresh token.
+                expires = datetime.fromisoformat(str(entry.get("expiresAt", "1970-01-01T00:00:00+00:00")).replace("Z", "+00:00"))
+                if expires > datetime.now(timezone.utc) + timedelta(seconds=60):
+                    return entry["accessToken"]
+                raise ValueError("The saved CLI login needs a refresh. Run `npx mieweb whoami` for this Manager, then retry.")
         raise ValueError("No saved CLI login for this exact Manager origin")
     return None
 

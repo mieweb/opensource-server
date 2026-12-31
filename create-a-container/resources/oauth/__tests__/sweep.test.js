@@ -40,4 +40,16 @@ describe('OAuth sweep', () => {
     expect((await sweep()).grants).toBe(0);
     expect(await OAuthPayload.count({ where: { model: 'Grant' } })).toBe(1);
   });
+
+  test('keeps a grant whose approved code has not been redeemed yet', async () => {
+    await OAuthPayload.destroy({ where: {} });
+    const future = new Date(Date.now() + 60 * 1000);
+    await row('Grant', 'device-grant', { clientId: 'https://os.mieweb.org/oauth/mieweb-cli.json', expiresAt: future });
+    await row('DeviceCode', 'approved', { grantId: 'device-grant', expiresAt: future });
+    await row('Grant', 'code-grant', { clientId: 'used', expiresAt: future });
+    await row('AuthorizationCode', 'approved', { grantId: 'code-grant', expiresAt: future });
+
+    expect((await sweep()).grants).toBe(0);
+    expect(await OAuthPayload.count({ where: { model: 'Grant' } })).toBe(2);
+  });
 });

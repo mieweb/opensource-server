@@ -16,6 +16,7 @@
 --depends libstdc++6
 --deb-suggests postgresql
 --config-files /etc/logrotate.d/opensource-server
+--config-files /etc/opensource-server/oauth-metadata.d/mieweb-cli.json
 --deb-no-default-config-files
 --after-install contrib/postinstall.sh
 --before-remove contrib/preremove.sh

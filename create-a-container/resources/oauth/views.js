@@ -1,5 +1,5 @@
 /**
- * Server-rendered OAuth pages (consent, errors), outside the
+ * Server-rendered OAuth pages (consent, errors, device sign-in), outside the
  * SPA: views/oauth/<view>.ejs inside views/oauth/page.ejs, like
  * routers/unsubscribe.js. Locked down by default: no scripts, no framing, no
  * caching.

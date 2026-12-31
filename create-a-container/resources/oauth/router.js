@@ -45,7 +45,11 @@ function createOAuthRouters({ cookieKeys }) {
   providerRouter.get('/authorize', ctrl.normalizeScope);
   providerRouter.post('/authorize', ...body, ctrl.normalizeScope);
   providerRouter.post(['/token', '/revoke'], tokenLimit, ...body, ctrl.hashClientSecret);
-  providerRouter.post('/token', ctrl.defaultScope, ctrl.sweepSometimes);
+  providerRouter.post('/token', ctrl.checkScope, ctrl.deviceSlowDown, ctrl.sweepSometimes);
+  // Device flow: starting one, and the code entry page, where the limit also
+  // bounds guessing user codes.
+  providerRouter.post('/device/auth', limit(MINUTE, 10), ...body, ctrl.checkScope);
+  providerRouter.all('/device', limit(MINUTE, 30), ctrl.ignorePrefilledCode);
   providerRouter.use(ctrl.oauthErrorHandler);
   providerRouter.use(ctrl.provider);
 

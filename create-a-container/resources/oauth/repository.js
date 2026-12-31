@@ -87,15 +87,16 @@ function destroyExpired(now) {
 }
 
 /**
- * Grants nothing can use anymore: no live token, and no approved
- * authorization code still waiting to be redeemed (the sweep runs on token
- * requests, so it must not delete the grant of the code being exchanged).
+ * Grants nothing can use anymore: no live token, and no pending code that
+ * would still issue one (an approved authorization or device code not yet
+ * redeemed; the sweep runs on token requests, so it must not delete the
+ * grant of the code being exchanged).
  */
 async function destroyDeadGrants() {
   const grants = await OAuthPayload.findAll({ where: { model: 'Grant' }, attributes: ['id'] });
   const live = new Set((await OAuthPayload.findAll({
     where: {
-      model: { [Op.in]: ['AccessToken', 'RefreshToken', 'AuthorizationCode'] },
+      model: { [Op.in]: ['AccessToken', 'RefreshToken', 'AuthorizationCode', 'DeviceCode'] },
       grantId: { [Op.ne]: null },
     },
     attributes: ['grantId'],

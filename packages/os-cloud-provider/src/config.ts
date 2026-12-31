@@ -9,6 +9,7 @@
 
 import type { DeployContext, ProviderEnv } from '@mieweb/deploy-contract';
 import { readCredential } from './credentials.ts';
+import { loginTokenSource, type TokenSource } from './tokens.ts';
 
 export const PROVIDER_NAME = 'opensource-server';
 export const DEFAULT_INSTANCE_URL = 'https://os.mieweb.org';
@@ -91,16 +92,22 @@ export function instanceFromArgv(argv: readonly string[]): string | undefined {
 }
 
 export interface ResolvedToken {
-  token: string;
+  /** A fixed token (env) or a refreshing OAuth login. */
+  token: string | TokenSource;
   method: 'env' | 'login';
 }
 
 /** Token for `instanceUrl`, or null when neither env nor the login cache has one. */
-export async function resolveToken(env: ProviderEnv, instanceUrl: string): Promise<ResolvedToken | null> {
+export async function resolveToken(
+  env: ProviderEnv,
+  instanceUrl: string,
+  fetchFn?: typeof fetch,
+): Promise<ResolvedToken | null> {
   const fromEnv = str(env.MIEWEB_OS_TOKEN);
   if (fromEnv) return { token: fromEnv, method: 'env' };
   const cached = await readCredential(env, instanceUrl);
-  return cached ? { token: cached.token, method: 'login' } : null;
+  if (!cached) return null;
+  return { token: loginTokenSource(env, instanceUrl, cached, fetchFn), method: 'login' };
 }
 
 /** Extra non-HTTP service declared in `targets.mieweb.services`. */

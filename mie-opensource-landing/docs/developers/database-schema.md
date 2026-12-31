@@ -250,6 +250,7 @@ erDiagram
         string uid
         string accountId "manager username; on Client rows, the owner of a client-credentials client"
         string clientId
+        string userCode "DeviceCode rows only: the code the user types (mieweb login)"
         json meta "app data, e.g. client display info on grants"
         date expiresAt
         date consumedAt
@@ -338,14 +339,14 @@ UUID-based invite tokens with 24-hour default expiry. Email tied to token and lo
 
 ## OAuth Models (issue #512)
 
-The manager is its own OAuth 2.1 authorization server for MCP clients, built on `oidc-provider`. See [OAuth Authorization Server](oauth.md).
+The manager is its own OAuth 2.1 authorization server for MCP clients and `mieweb login` (device flow), built on `oidc-provider`. See [OAuth Authorization Server](oauth.md).
 
 ### OAuthPayload
-Everything the provider persists through its adapter, one row per record, keyed by `(model, id)`: grants (one per user approval), access and refresh tokens, authorization codes, interactions and the provider's internal sessions. `payload` is the provider's JSON. `grantId`, `uid`, `accountId`, `clientId` and `expiresAt` are extracted from it so they can be queried (revocation by grant, "Authorized apps", the sweep). `meta` and `lastUsedAt` are written by the manager, never by the provider.
+Everything the provider persists through its adapter, one row per record, keyed by `(model, id)`: grants (one per user approval), access and refresh tokens, authorization codes, device codes, interactions and the provider's internal sessions. `payload` is the provider's JSON. `grantId`, `uid`, `accountId`, `clientId`, `userCode` and `expiresAt` are extracted from it so they can be queried (revocation by grant, "Authorized apps", the sweep). `meta` and `lastUsedAt` are written by the manager, never by the provider.
 
-Clients created on the API keys page for the `client_credentials` grant (issue #518) are `Client` rows with `accountId` set to their owner; their tokens (`ClientCredentials`) act as that user. The owner is only ever written by the manager, never taken from client metadata. They're the only stored clients: Client ID Metadata Document clients aren't stored (there's no dynamic client registration).
+Clients created on the API keys page for the `client_credentials` grant (issue #518) are `Client` rows with `accountId` set to their owner; their tokens (`ClientCredentials`) act as that user. The owner is only ever written by the manager, never taken from client metadata. They're the only stored clients: Client ID Metadata Document clients aren't stored (there's no dynamic client registration), and pre-registered documents, `mieweb login`'s included, are static configuration (`/etc/opensource-server/oauth-metadata.d`).
 
-Secrets at rest: token-like records (`AccessToken`, `RefreshToken`, `AuthorizationCode`, `ClientCredentials`) are keyed by SHA-256 of the token value, and the value's copy inside `payload` (`jti`) is hashed too. Client secrets are stored as `sha256:<hex>`. There are no foreign keys: rows refer to users by username (`accountId`) and are removed by revocation or the sweep.
+Secrets at rest: token-like records (`AccessToken`, `RefreshToken`, `AuthorizationCode`, `DeviceCode`, `ClientCredentials`) are keyed by SHA-256 of the token value, and the value's copy inside `payload` (`jti`) is hashed too. Client secrets are stored as `sha256:<hex>`. There are no foreign keys: rows refer to users by username (`accountId`) and are removed by revocation or the sweep.
 
 ## Job Management
 

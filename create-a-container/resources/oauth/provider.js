@@ -15,12 +15,15 @@ const { Provider, errors } = require('oidc-provider');
 const { SequelizeAdapter } = require('./adapter');
 const { setPage } = require('./views');
 const { User } = require('../../models');
+const devicePages = require('./device-pages');
+const { preregisteredClients } = require('./preregistered-clients');
 const {
   SUPPORTED_SCOPES,
   SCOPE,
   ACCESS_TOKEN_TTL_SEC,
   REFRESH_TOKEN_TTL_SEC,
   CODE_TTL_SEC,
+  DEVICE_CODE_TTL_SEC,
   isManagerResource,
   metadataDocumentAllowed,
 } = require('./service/policy');
@@ -68,6 +71,9 @@ async function hideOpenId(ctx, next) {
 function baseConfiguration(origin, { cookieKeys }) {
   return {
     adapter: (model) => new SequelizeAdapter(model),
+    // Metadata documents an administrator pre-registered, `mieweb login`'s
+    // included: static clients, never fetched (preregistered-clients.js).
+    clients: preregisteredClients(),
     jwks: getJwks(),
     cookies: { keys: cookieKeys },
     scopes: SUPPORTED_SCOPES,
@@ -97,6 +103,8 @@ function baseConfiguration(origin, { cookieKeys }) {
       authorization: '/authorize',
       token: '/token',
       revocation: '/revoke',
+      device_authorization: '/device/auth',
+      code_verification: '/device',
       jwks: '/jwks',
       end_session: '/session/end',
     },
@@ -108,6 +116,16 @@ function baseConfiguration(origin, { cookieKeys }) {
       // the API keys page only: metadataDocumentAllowed refuses the grant to
       // metadata-document clients, which can't hold a secret.
       clientCredentials: { enabled: true },
+      // `mieweb login` and other command-line clients (RFC 8628); the pages
+      // are device-pages.js.
+      deviceFlow: {
+        enabled: true,
+        charset: 'base-20',
+        mask: '****-****',
+        userCodeInputSource: devicePages.userCodeInputSource,
+        userCodeConfirmSource: devicePages.userCodeConfirmSource,
+        successSource: devicePages.successSource,
+      },
       // The only way third-party clients identify themselves: no dynamic
       // client registration, on purpose (see
       // mie-opensource-landing/docs/developers/oauth.md). The provider's
@@ -135,6 +153,7 @@ function baseConfiguration(origin, { cookieKeys }) {
       AccessToken: ACCESS_TOKEN_TTL_SEC,
       AuthorizationCode: CODE_TTL_SEC,
       ClientCredentials: ACCESS_TOKEN_TTL_SEC,
+      DeviceCode: DEVICE_CODE_TTL_SEC,
       Grant: 365 * DAY,
       Interaction: 10 * 60,
       RefreshToken: REFRESH_TOKEN_TTL_SEC,

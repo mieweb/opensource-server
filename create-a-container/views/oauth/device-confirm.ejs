@@ -1,0 +1,10 @@
+<h1>Confirm the code</h1>
+<p><strong><%= clientName %></strong> is asking to sign in to <code><%= issuer %></code> with the code <code><%= userCode %></code>.</p>
+<form id="op.deviceConfirmForm" method="post" action="<%= action %>">
+  <input type="hidden" name="xsrf" value="<%= xsrf %>">
+  <input type="hidden" name="user_code" value="<%= userCode %>">
+  <div class="actions">
+    <button class="primary" type="submit" name="confirm" value="yes">Continue</button>
+    <button type="submit" name="abort" value="yes">Cancel</button>
+  </div>
+</form>

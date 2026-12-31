@@ -16,6 +16,7 @@ module.exports = (sequelize, DataTypes) => {
     uid: { type: DataTypes.STRING(255), allowNull: true },
     accountId: { type: DataTypes.STRING(255), allowNull: true },
     clientId: { type: DataTypes.STRING(2048), allowNull: true },
+    userCode: { type: DataTypes.STRING(32), allowNull: true },
     meta: { type: DataTypes.JSON, allowNull: true },
     expiresAt: { type: DataTypes.DATE, allowNull: true },
     consumedAt: { type: DataTypes.DATE, allowNull: true },
@@ -30,6 +31,7 @@ module.exports = (sequelize, DataTypes) => {
       { fields: ['model', 'uid'] },
       { fields: ['model', 'accountId'] },
       { fields: ['clientId'] },
+      { fields: ['model', 'userCode'] },
       { fields: ['expiresAt'] },
     ],
   });

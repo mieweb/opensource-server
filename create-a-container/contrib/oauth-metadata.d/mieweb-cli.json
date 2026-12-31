@@ -1,0 +1,10 @@
+{
+  "client_id": "https://os.mieweb.org/oauth/mieweb-cli.json",
+  "client_name": "mieweb CLI",
+  "client_uri": "https://os.mieweb.org/users/mieweb-cli-deploy/",
+  "application_type": "native",
+  "grant_types": ["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],
+  "response_types": [],
+  "redirect_uris": [],
+  "token_endpoint_auth_method": "none"
+}

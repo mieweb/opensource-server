@@ -12,4 +12,8 @@
     <button type="submit" name="decision" value="deny" aria-label="Deny access">Deny</button>
   </div>
 </form>
+<% if (device) { %>
+<p class="note">Requested from <code><%= device.ip || 'an unknown address' %></code>.</p>
+<% } else { %>
 <p class="note">Approving redirects to <code><%= redirect.display %></code><% if (redirect.loopback) { %>, an app on this computer<% } %>.</p>
+<% } %>
