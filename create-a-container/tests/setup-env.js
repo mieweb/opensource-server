@@ -9,4 +9,6 @@
 process.env.NODE_ENV = 'test';
 process.env.DATABASE_DIALECT = 'sqlite';
 process.env.SQLITE_STORAGE = `${require('os').tmpdir()}/create-a-container-test-${process.env.JEST_WORKER_ID || 0}.sqlite`;
+// The repo's pre-registered OAuth clients (the package installs them to /etc).
+process.env.OPENSOURCE_SERVER_OAUTH_METADATA_DIRECTORY = `${__dirname}/../contrib/oauth-metadata.d`;
 process.env.LOG_LEVEL = process.env.LOG_LEVEL === 'trace' ? 'trace' : 'info';

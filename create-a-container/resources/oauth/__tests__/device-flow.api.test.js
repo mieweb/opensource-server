@@ -22,7 +22,7 @@ const {
   CLI_CLIENT_ID, DEVICE_CODE_GRANT, metadataClient, deviceClient, follow, decide, startDevice, pollDevice, enterCode,
 } = require('../../../tests/helpers/oauth');
 const { OAuthPayload } = require('../../../models');
-const CLI_CLIENT = require('../mieweb-cli.json');
+const CLI_CLIENT = require('../../../contrib/oauth-metadata.d/mieweb-cli.json');
 const PUBLISHED_CLI_DOCUMENT = require('../../../../mie-opensource-landing/docs/oauth/mieweb-cli.json');
 
 // The provider's realm (see tests/oidc-provider-native.js); a Jest require

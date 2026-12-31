@@ -17,6 +17,7 @@ process.env.NODE_ENV = 'test';
 process.env.DATABASE_DIALECT = 'sqlite';
 process.env.SQLITE_STORAGE = join(temporary, 'manager.sqlite');
 process.env.LOG_LEVEL = 'error';
+process.env.OPENSOURCE_SERVER_OAUTH_METADATA_DIRECTORY = join(root, 'create-a-container/contrib/oauth-metadata.d');
 const require = createRequire(join(root, 'create-a-container/package.json'));
 const request = require('supertest');
 const { resetDb, closeDb, createUser } = require(join(root, 'create-a-container/tests/helpers/db.js'));

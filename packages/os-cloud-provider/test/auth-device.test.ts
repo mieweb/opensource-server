@@ -448,6 +448,6 @@ test('an API key saved by an older CLI counts as no login and is replaced by the
 });
 
 test('the client ID is the metadata document every Manager ships', async () => {
-  const shipped = JSON.parse(await readFile(new URL('../../../create-a-container/resources/oauth/mieweb-cli.json', import.meta.url), 'utf8'));
+  const shipped = JSON.parse(await readFile(new URL('../../../create-a-container/contrib/oauth-metadata.d/mieweb-cli.json', import.meta.url), 'utf8'));
   assert.equal(CLI_CLIENT_ID, shipped.client_id);
 });

@@ -47,6 +47,7 @@ nav = [
       { "Settings" = "admins/settings.md" },
       { "Email Service" = "admins/email.md" },
       { "OIDC Single Sign-On" = "admins/oidc.md" },
+      { "OAuth Clients" = "admins/oauth-clients.md" },
       { "LDAP Authentication" = "admins/ldap-servers.md" },
       { "Deploying Agents" = "admins/deploying-agents.md" },
       { "Guest Exec" = "admins/guest-exec.md" },

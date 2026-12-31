@@ -105,6 +105,8 @@ install: build
 	$(INSTALL_DATA) contrib/systemd/job-runner.service $(UNIT_DIR)/
 	$(INSTALL) -d $(DESTDIR)/etc/logrotate.d
 	$(INSTALL_DATA) contrib/opensource-server.logrotate $(DESTDIR)/etc/logrotate.d/opensource-server
+	$(INSTALL) -d $(DESTDIR)/etc/opensource-server/oauth-metadata.d
+	$(INSTALL_DATA) contrib/oauth-metadata.d/mieweb-cli.json $(DESTDIR)/etc/opensource-server/oauth-metadata.d/
 
 PACKAGER ?= deb
 package:

@@ -16,7 +16,7 @@ const { SequelizeAdapter } = require('./adapter');
 const { setPage } = require('./views');
 const { User } = require('../../models');
 const devicePages = require('./device-pages');
-const CLI_CLIENT = require('./mieweb-cli.json');
+const { preregisteredClients } = require('./preregistered-clients');
 const {
   SUPPORTED_SCOPES,
   SCOPE,
@@ -71,12 +71,9 @@ async function hideOpenId(ctx, next) {
 function baseConfiguration(origin, { cookieKeys }) {
   return {
     adapter: (model) => new SequelizeAdapter(model),
-    // `mieweb login`'s metadata document (published at its client_id URL on
-    // os.mieweb.org), shipped as a static client under that URL so the
-    // manager never fetches it: air-gapped installs work, and its device-only
-    // metadata is accepted, which a fetched document can't be yet (CIMD
-    // draft-03 §6; oauth-wg/draft-ietf-oauth-client-id-metadata-document#131).
-    clients: [{ ...CLI_CLIENT }],
+    // Metadata documents an administrator pre-registered, `mieweb login`'s
+    // included: static clients, never fetched (preregistered-clients.js).
+    clients: preregisteredClients(),
     jwks: getJwks(),
     cookies: { keys: cookieKeys },
     scopes: SUPPORTED_SCOPES,

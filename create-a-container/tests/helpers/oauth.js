@@ -163,8 +163,8 @@ async function obtainTokens(base, agent, client) {
 
 const DEVICE_CODE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 
-/** `mieweb login`: a static client under its metadata document's URL (resources/oauth/mieweb-cli.json). */
-const CLI_CLIENT_ID = require('../../resources/oauth/mieweb-cli.json').client_id;
+/** `mieweb login`: pre-registered under its metadata document's URL (contrib/oauth-metadata.d). */
+const CLI_CLIENT_ID = require('../../contrib/oauth-metadata.d/mieweb-cli.json').client_id;
 
 /**
  * A third-party command-line client using the device flow. Its metadata

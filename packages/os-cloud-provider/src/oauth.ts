@@ -3,8 +3,9 @@
  * (RFC 8414), the device authorization grant (RFC 8628) for `mieweb login`,
  * refresh, and revocation (RFC 7009). The CLI is a public client whose
  * client_id is the URL of its metadata document on os.mieweb.org; every
- * Manager ships that document as a static client
- * (create-a-container/resources/oauth/mieweb-cli.json), so it never fetches it.
+ * Manager ships that document pre-registered
+ * (/etc/opensource-server/oauth-metadata.d/mieweb-cli.json), so it never
+ * fetches it.
  *
  * Every endpoint must be on the Manager's own origin: discovery is the only
  * input that decides where tokens are sent.

@@ -116,10 +116,25 @@ function redirectUriProblem(uri) {
  */
 const METADATA_DOCUMENT_GRANT_TYPES = new Set(['authorization_code', 'refresh_token', DEVICE_CODE_GRANT]);
 
-/** Our policy for a fetched metadata document (the provider's allowClient). */
+/**
+ * Our policy for a client's metadata document, fetched (allowClient) or
+ * pre-registered (../preregistered-clients.js): redirect URIs and grant types.
+ *
+ * @returns {string|null} why the document is refused, or null when acceptable
+ */
+function metadataProblem({ redirect_uris: uris = [], grant_types: grants = ['authorization_code'] }) {
+  if (!Array.isArray(uris) || !Array.isArray(grants)) return 'redirect_uris and grant_types must be arrays';
+  for (const uri of uris) {
+    const problem = redirectUriProblem(uri);
+    if (problem) return `redirect_uri ${JSON.stringify(String(uri).slice(0, 200))} ${problem}`;
+  }
+  const grant = grants.find((g) => !METADATA_DOCUMENT_GRANT_TYPES.has(g));
+  return grant === undefined ? null : `grant_type ${JSON.stringify(String(grant))} is not allowed`;
+}
+
+/** The provider's allowClient for a fetched metadata document. */
 function metadataDocumentAllowed(client) {
-  return client.redirectUris.every((uri) => !redirectUriProblem(uri))
-    && client.grantTypes.every((grant) => METADATA_DOCUMENT_GRANT_TYPES.has(grant));
+  return !metadataProblem({ redirect_uris: client.redirectUris, grant_types: client.grantTypes });
 }
 
 /**
@@ -162,6 +177,7 @@ module.exports = {
   oauthError,
   redirectUriProblem,
   isManagerResource,
+  metadataProblem,
   metadataDocumentAllowed,
   isLoopbackRedirect,
 };
