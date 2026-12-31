@@ -99,6 +99,17 @@
 - **Simple workflows**: GitHub Actions should be thin wrappers around scripts, not contain complex logic
 - **Easy debugging**: When CI fails, developers can reproduce the issue locally by running the same script
 
+## Deliberate Decisions
+
+These are on purpose. Don't reverse them, or add code that works around them, without the maintainers agreeing first.
+
+### 🔐 No OAuth Dynamic Client Registration
+- **Not supported, on purpose**: the Manager's OAuth server (`create-a-container/resources/oauth`) has no dynamic client registration (RFC 7591, `POST /oauth/register`). Don't add it back, even if a client asks for it.
+- **Client ID Metadata Documents instead**: interactive clients, third-party and our own (`mieweb login`), identify themselves with a `client_id` that is an https URL to a JSON document ([draft-ietf-oauth-client-id-metadata-document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/)). The only other clients are pre-registered ones that users create on the API keys page.
+- **Why**: the [MCP authorization spec (2026-07-28)](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration) deprecates dynamic client registration ([PR #2858](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2858)): "New implementations should use Client ID Metadata Documents instead." RFC 7591 §5 itself says registered metadata is self-asserted, while a metadata document ties a client's name to the domain that serves it. Open registration also needs guardrails (rate limits, policy checks, sweeping unused clients) that become dead code as clients move on.
+- **Accuracy**: the deprecation is MCP's. No IETF RFC deprecates RFC 7591; don't claim one does.
+- **If a client only supports dynamic registration**: ask its maintainers to add Client ID Metadata Document support. Details in `mie-opensource-landing/docs/developers/oauth.md`.
+
 ## Quick Reference
 
 ### Code Quality Checklist

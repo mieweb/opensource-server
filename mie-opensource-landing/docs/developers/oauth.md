@@ -1,0 +1,74 @@
+# OAuth Authorization Server
+
+The manager is its own OAuth 2.1 authorization server for MCP clients ([#511](https://github.com/mieweb/opensource-server/issues/511)), built on [`oidc-provider`](https://github.com/panva/node-oidc-provider). A client configured with only `https://<manager>/mcp` discovers the server, identifies itself with a Client ID Metadata Document, sends the user through the manager's normal sign-in, and gets a manager-issued token.
+
+Follows the [MCP authorization spec 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization): RFC 9728 protected resource metadata, RFC 8414 server metadata, Client ID Metadata Documents ([draft-ietf-oauth-client-id-metadata-document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/)), PKCE S256, RFC 8707 resource indicators, RFC 9207 `iss`. **No dynamic client registration (RFC 7591), on purpose:** see below.
+
+| Endpoint | Served by |
+|---|---|
+| `GET /.well-known/oauth-protected-resource[/mcp]` | manager (RFC 9728) |
+| `GET /.well-known/oauth-authorization-server` | provider, re-served at the origin root (`/.well-known/openid-configuration` is a 404: not an OpenID provider yet) |
+| `GET /oauth/authorize` | missing scope defaulted (see below), then provider (code + PKCE S256) |
+| `GET/POST /oauth/interaction/:uid` | manager: sign-in check and consent page |
+| `POST /oauth/token` | provider (`authorization_code`, rotating `refresh_token`); triggers the hourly sweep |
+| `POST /oauth/revoke` | provider (RFC 7009) |
+
+```mermaid
+sequenceDiagram
+    participant C as MCP client
+    participant B as Browser
+    participant P as oidc-provider (/oauth)
+    participant M as Manager (/oauth/interaction, /login)
+    C->>B: open /oauth/authorize?client_id=<metadata document URL>&code_challenge=...
+    B->>P: GET /oauth/authorize
+    P->>C: GET <metadata document URL> (SSRF-guarded; our redirect policy)
+    P->>B: 303 /oauth/interaction/:uid
+    B->>M: GET /oauth/interaction/:uid
+    alt no manager session
+        M->>B: 302 /login?redirect=... (or OIDC login)
+        B->>M: back to /oauth/interaction/:uid
+    end
+    M->>B: consent page (client, document host, requested access, redirect host)
+    B->>M: POST /oauth/interaction/:uid (CSRF token)
+    M->>P: interactionFinished(login + grant)
+    P->>B: 303 redirect_uri?code&state&iss
+    B->>C: code
+    C->>P: POST /oauth/token (code_verifier)
+    P->>C: access_token + refresh_token
+```
+
+## Files
+
+In `create-a-container/resources/oauth/`, plus pages in `create-a-container/views/oauth/`.
+
+| File | Role |
+|---|---|
+| `provider.js` | Provider configuration; one Provider per public origin, cached |
+| `adapter.js` | Provider storage on the `OAuthPayloads` table; hashes tokens |
+| `repository.js` | Queries on `OAuthPayloads` |
+| `router.js` | Three routers mounted at different points of `app.js` (see below) |
+| `controller.js` | Interaction (sign-in check + consent), root discovery, pre-provider checks, errors |
+| `views.js` | Renders `views/oauth/*.ejs` with locked-down headers |
+| `service/policy.js` | Scopes and their consent descriptions, TTLs, redirect URI policy, `resource` check |
+| `service/consent.js` | Client, scope and redirect display info; creating the grant on approval |
+| `service/metadata.js` | Protected resource metadata |
+| `service/sweep.js` | Removes expired records and dead grants |
+
+## Decisions
+
+- **`oidc-provider`, not hand-rolled.** It implements the protocol (PKCE, code binding, refresh rotation with reuse detection, client authentication, Client ID Metadata Documents with an SSRF-guarded fetch (it refuses special-use addresses at connect time), `iss`, resource indicators); the manager keeps sign-in, consent, storage and policy. It's ESM-only; Node 24 (what the manager runs) loads it from CommonJS with `require()`. Jest can't, so tests load it through `create-a-container/tests/oidc-provider-native.js`.
+- **Sign-in is the existing login.** The provider's interaction URL is `/oauth/interaction/:uid`. Without a manager session it redirects to `/login?redirect=…`, or straight to the OIDC login when OIDC is enabled. The provider's own login step is answered silently from the manager session.
+- **Two sessions, one source of truth.** The provider keeps an internal session; the manager session always wins. If they disagree (another user signed in), the stale provider session is deleted and the authorization restarts. Tokens don't expire with the provider session (`expiresWithSession: false`).
+- **Issuer per origin.** A Provider's issuer is fixed at construction, but the manager derives its public origin from each request (`trust proxy`). Providers are cached per origin (LRU of 16, since Host headers are client-controlled); they share one database.
+- **Middleware placement.** `/.well-known/*` and the provider at `/oauth` are mounted before the body parsers, session and `csrfGuard` (clients have neither a session nor a Bearer token). `/oauth/interaction` is mounted after them; the consent POST is CSRF-protected.
+- **One scope, `full_access`** (GitHub-style name). Tokens carry the user's full permissions, like API keys. Admin status is derived from group membership on every request. A request without `scope` gets `full_access`, the documented default (RFC 6749 §3.3; MCP clients may omit it). `offline_access` is accepted and ignored (refresh tokens are issued by grant type). A request naming any other scope we don't grant (`openid`, a future `containers:read`…) fails closed with `invalid_scope`, sent to the client's redirect URI before sign-in or consent: a client asking for something else never gets full access instead. `openid` is hidden: `oidc-provider` always has it, so `hideOpenId` (`provider.js`) drops it from discovery and `/.well-known/openid-configuration` is a 404. OpenID Connect (ID tokens, persistent signing keys, scope enforcement) and finer scopes are a follow-up; adding them removes the hiding.
+- **Secrets at rest.** Token-like records are keyed by SHA-256 of the token, and the copy of the token inside the payload (`jti`) is hashed too.
+- **Audience = manager origin.** The MCP server (`manager-control-program`) forwards the caller's token to `/api/v1` on the same manager (`ForwardAuthorizationHeader`). Both are served by the same origin and trust the same authorization server, so one audience covers `/mcp` and `/api/v1`. This is not the token passthrough the MCP spec forbids: the token never goes to a service with a different authorization server.
+- **No dynamic client registration (RFC 7591), on purpose.** Third-party clients identify themselves only with Client ID Metadata Documents: the `client_id` is an https URL whose document the provider fetches. Reasons:
+  - The [MCP authorization spec 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration) deprecates dynamic client registration ([PR #2858](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2858)): "New implementations should use Client ID Metadata Documents instead." It ranks clients' options as pre-registration, then metadata documents, then dynamic registration only as a fallback. (RFC 7591 itself is not deprecated by the IETF; this is MCP's deprecation.)
+  - RFC 7591 §5: registered metadata is self-asserted, so a registered client's name proves nothing. A metadata document ties the name to the domain that serves it, which the consent page shows.
+  - Open registration needs its own guardrails (rate limits, a policy check, sweeping unused clients) that would become dead code as clients move to metadata documents.
+  - Don't add an `/oauth/register` endpoint back; the rule is in `.github/copilot-instructions.md`.
+- **Guardrails.** Per-IP rate limits on token and revocation; our redirect URI policy (https, loopback http on any port, private-use schemes like `vscode://`) applied to every metadata document (`allowClient`); public clients only (`none`, PKCE S256 required); no implicit flow; a consent page on every authorization; rotating refresh tokens; revoking any token revokes the grant's tokens.
+- **Consent page.** "**{client name}** wants access to your account on **{manager host}**" (the two names bold in the primary color), the client ID (its metadata document URL, whose host is what's verified; CIMD draft-03 §10.6), the requested access (one item per scope, with a description from `SCOPE_DESCRIPTIONS`), and, under the buttons, the redirect host, labeled "an app on this computer" for a loopback redirect (MCP: servers MUST show the redirect host and SHOULD warn about localhost-only redirect URIs). No logo: CIMD draft-03 §10.9 requires the server to fetch, verify and serve `logo_uri` itself. The pages use the SPA's look (`@mieweb/ui` BlueHive tokens, the auth layout's brand row), inline.
+- **Pages are EJS views** (`views/oauth/*.ejs` in `page.ejs`, rendered by `views.js`), like `routers/unsubscribe.js`.

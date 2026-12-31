@@ -1,0 +1,15 @@
+<h1 class="request"><strong><%= client.clientName %></strong> wants access to your account on <strong><%= host %></strong></h1>
+<p class="client-id"><%= client.clientId %></p>
+<ul class="scopes">
+<% for (const s of scopes) { %>
+  <li><strong><%= s.name %></strong>: <%= s.description %></li>
+<% } %>
+</ul>
+<form method="post" action="/oauth/interaction/<%= uid %>">
+  <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+  <div class="actions">
+    <button class="primary" type="submit" name="decision" value="approve" aria-label="Approve access for <%= client.clientName %>">Approve</button>
+    <button type="submit" name="decision" value="deny" aria-label="Deny access">Deny</button>
+  </div>
+</form>
+<p class="note">Approving redirects to <code><%= redirect.display %></code><% if (redirect.loopback) { %>, an app on this computer<% } %>.</p>

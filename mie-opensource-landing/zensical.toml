@@ -62,6 +62,7 @@ nav = [
       { "Database Schema" = "developers/database-schema.md" },
       { "Agent" = "developers/agent.md" },
       { "Idle Shutdown" = "developers/idle-shutdown.md" },
+      { "OAuth Authorization Server" = "developers/oauth.md" },
       { "Contributing" = "developers/contributing.md" },
     ] },
   ] },
