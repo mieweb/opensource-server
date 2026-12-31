@@ -17,7 +17,7 @@ const { buildApp } = require('../../../app');
 const { resetDb, closeDb, createUser, createApiKey } = require('../../../tests/helpers/db');
 const { REMOTE, PASSWORD } = require('../../../tests/helpers/session');
 const {
-  pkcePair, registerClient, startAuthorization, follow, decide, exchangeCode, refreshTokens,
+  pkcePair, metadataClient, startAuthorization, follow, decide, exchangeCode, refreshTokens,
 } = require('../../../tests/helpers/oauth');
 const { listenApp, close } = require('../../../tests/helpers/listen');
 const { OAuthPayload, Group } = require('../../../models');
@@ -73,9 +73,9 @@ describe('MCP OAuth end to end', () => {
     return token ? req.set('Authorization', `Bearer ${token}`) : req;
   };
 
-  /** register + authorize starting WITHOUT a session (login in between) + token. */
+  /** authorize starting WITHOUT a session (login in between) + token. */
   async function signIn() {
-    const client = await registerClient(base);
+    const client = await metadataClient();
     const { verifier, challenge } = pkcePair();
     const agent = request.agent(base);
     const resource = `${origin}/mcp`;

@@ -66,14 +66,14 @@ Configure only the URL:
 }
 ```
 
-On first use the client opens your browser. Sign in as you normally do (password or your organization's single sign-on), check the application name and redirect address on the consent screen, and approve. The client stores and refreshes the token itself.
+On first use the client opens your browser. Sign in as you normally do (password or your organization's single sign-on), check the application, the site that identifies it and the requested access on the consent screen, and approve. The client stores and refreshes the token itself.
 
 The manager is its own OAuth 2.1 authorization server:
 
 | | |
 |---|---|
 | Discovery | `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server` |
-| Client registration | Client ID Metadata Documents, or dynamic registration at `/oauth/register` |
+| Client registration | Client ID Metadata Documents only. Clients that support only dynamic registration (RFC 7591) can't sign in; [use an API key](#use-an-api-key) |
 | Flow | Authorization code + PKCE (S256); access tokens last 1 hour, refresh tokens 30 days and rotate on use |
 | Scope | `full_access` — the token acts as you, with your full permissions, like an API key |
 

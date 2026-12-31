@@ -56,7 +56,8 @@ function buildApp({
   // per-request with a Bearer API key or OAuth access token (forwarded by the
   // MCP server back to /api/v1), not cookies, so none of the cookie-oriented
   // middleware applies. mcpAuth validates the Bearer first and answers 401
-  // with the OAuth discovery challenge (resources/oauth/README.md).
+  // with the OAuth discovery challenge
+  // (mie-opensource-landing/docs/developers/oauth.md).
   if (mcpServerUrl) {
     const { createMcpProxy } = require('./middlewares/mcp-proxy');
     const { mcpAuth } = require('./middlewares/mcp-auth');

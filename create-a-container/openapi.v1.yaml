@@ -69,8 +69,8 @@ components:
       type: oauth2
       description: >-
         Manager-issued opaque access token (authorization code + PKCE S256).
-        Clients register via Client ID Metadata Documents or
-        `POST /oauth/register` (RFC 7591); metadata at
+        Clients identify themselves with Client ID Metadata Documents (no
+        dynamic client registration); metadata at
         `/.well-known/oauth-authorization-server`.
       flows:
         authorizationCode:
