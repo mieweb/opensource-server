@@ -90,13 +90,7 @@ export function AuthorizedAppsSection() {
                 <TableCell>
                   <div className="flex flex-wrap items-center gap-2">
                     <span>{g.clientName}</span>
-                    {g.registrationType === 'metadata_document' ? (
-                      <Badge variant="secondary" title={g.clientId}>{new URL(g.clientId).host}</Badge>
-                    ) : (
-                      <Badge variant="secondary" title="The application named itself; the name is not verified.">
-                        Unverified
-                      </Badge>
-                    )}
+                    <Badge variant="secondary" title={g.clientId}>{new URL(g.clientId).host}</Badge>
                   </div>
                 </TableCell>
                 {all && <TableCell>{g.user ?? '—'}</TableCell>}

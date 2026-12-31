@@ -372,7 +372,6 @@ export interface OAuthGrant {
   id: string;
   clientId: string;
   clientName: string;
-  registrationType: 'dynamic' | 'metadata_document';
   redirectHosts: string[];
   scope: string;
   user: string | null;

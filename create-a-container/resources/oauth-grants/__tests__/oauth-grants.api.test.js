@@ -9,7 +9,7 @@ const request = require('supertest');
 const { buildApp } = require('../../../app');
 const { resetDb, closeDb, createUser, createApiKey } = require('../../../tests/helpers/db');
 const { loggedInAgent } = require('../../../tests/helpers/session');
-const { registerClient, obtainTokens } = require('../../../tests/helpers/oauth');
+const { metadataClient, obtainTokens } = require('../../../tests/helpers/oauth');
 
 describe('/api/v1/oauth-grants', () => {
   let server;
@@ -44,7 +44,7 @@ describe('/api/v1/oauth-grants', () => {
 
     tokens = {};
     for (const [uid, name] of [['alice', 'Alice Client'], ['bob', 'Bob Client']]) {
-      const client = await registerClient(base, { client_name: name });
+      const client = await metadataClient({ client_name: name });
       tokens[uid] = await obtainTokens(base, await loggedInAgent(base, uid), client);
     }
   });
@@ -64,7 +64,6 @@ describe('/api/v1/oauth-grants', () => {
     expect(res.body.data).toHaveLength(1);
     expect(res.body.data[0]).toMatchObject({
       clientName: 'Alice Client',
-      registrationType: 'dynamic',
       redirectHosts: ['http://127.0.0.1:33418'],
       scope: 'full_access',
       user: 'alice',
