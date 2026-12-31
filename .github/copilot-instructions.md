@@ -16,7 +16,7 @@
 ### 🧹 Folder Philosophy
 - **Clear purpose**: Every folder should have a main thing that anchors its contents.
 - **No junk drawers**: Don’t leave loose files without context or explanation.
-- **Explain relationships**: If it’s not elegantly obvious how files fit together, add a README or note.
+- **Explain relationships**: If it’s not elegantly obvious how files fit together, add a short comment or note pointing to the docs (see Documentation Standards).
 - **Immediate clarity**: Opening a folder should make its organizing principle clear at a glance.
 
 ### ⚛️ React Components
@@ -87,6 +87,7 @@
 - Include styling with `classDef` for better visual hierarchy
 
 ### Documentation Standards
+- **Docs live in `mie-opensource-landing/docs`**, published at os.mieweb.org: design notes, references and guides, including contributor docs (`docs/developers/`, listed in `zensical.toml`). Don't put them in READMEs beside the code; code comments link to the page instead.
 - Keep documentation DRY — reference other docs instead of duplicating content
 - Use clear cross-references between related documentation files
 - Update the main architecture document when workflow structure changes
