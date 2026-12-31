@@ -179,9 +179,8 @@ describe('OAuth authorization server', () => {
       expect(page.text).toContain('Identified by <code>app.example.com</code>');
       expect(page.text).toContain(`requesting access to your account (<strong>alice</strong>) on <code>${base}</code>`);
       expect(page.text).toMatch(/<li><strong>Full access<\/strong>: Everything you can do on this manager/);
-      // A loopback redirect: any program on the user's computer can listen there.
-      expect(page.text).toContain('a program on this computer (<code>http://127.0.0.1:33418</code>)');
-      expect(page.text).toContain('class="warning"');
+      // A loopback redirect is labeled as one (MCP: warn about localhost redirect URIs).
+      expect(page.text).toContain('Approving redirects to <code>http://127.0.0.1:33418</code>, an app on this computer.');
       expect(csrfFrom(page.text)).toBeTruthy();
       const formAction = page.headers['content-security-policy'].split(';').map((d) => d.trim())
         .find((d) => d.startsWith('form-action'));
@@ -189,13 +188,13 @@ describe('OAuth authorization server', () => {
       expect(await OAuthPayload.count({ where: { model: 'Grant' } })).toBe(grantsBefore);
     });
 
-    test('an https redirect gets no loopback warning', async () => {
+    test('an https redirect is shown without the loopback label', async () => {
       const web = await metadataClient({ redirect_uris: ['https://chat.example.com/callback'] });
       const agent = await loggedInAgent(base, 'alice');
       const page = await startAuthorization(agent, base, web, { challenge: pkcePair().challenge, redirectUri: 'https://chat.example.com/callback' });
       expect(page.status).toBe(200);
-      expect(page.text).toContain("you'll be sent back to <code>https://chat.example.com</code>");
-      expect(page.text).not.toContain('class="warning"');
+      expect(page.text).toContain('Approving redirects to <code>https://chat.example.com</code>.');
+      expect(page.text).not.toContain('an app on this computer');
     });
 
     test('a loopback redirect_uri may use any port', async () => {

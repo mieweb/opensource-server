@@ -6,13 +6,6 @@
   <li><strong><%= s.name %></strong>: <%= s.description %></li>
 <% } %>
 </ul>
-<% if (redirect.loopback) { %>
-<p class="warning" role="note">After you approve, you'll be sent back to a program on this computer (<code><%= redirect.display %></code>). Any program on your computer can listen there, so this can't confirm which app is asking: only continue if you just started this sign-in yourself.</p>
-<% } else { %>
-<p>After you approve, you'll be sent back to <code><%= redirect.display %></code>.</p>
-<p>Only continue if you just tried to connect this application.</p>
-<% } %>
-<p>You can revoke access later.</p>
 <form method="post" action="/oauth/interaction/<%= uid %>">
   <input type="hidden" name="_csrf" value="<%= csrfToken %>">
   <div class="actions">
@@ -20,3 +13,4 @@
     <button type="submit" name="decision" value="deny" aria-label="Deny access">Deny</button>
   </div>
 </form>
+<p class="note">Approving redirects to <code><%= redirect.display %></code><% if (redirect.loopback) { %>, an app on this computer<% } %>.</p>
