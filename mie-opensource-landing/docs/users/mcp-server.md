@@ -68,6 +68,25 @@ Configure only the URL:
 
 On first use the client opens your browser. Sign in as you normally do (password or your organization's single sign-on), check the application, the site that identifies it and the requested access on the consent screen, and approve. The client stores and refreshes the token itself.
 
+| Client | Setup |
+|---|---|
+| Claude Code | URL only: `claude mcp add --transport http container-manager {{ manager_url }}/mcp`, then **Authenticate** under `/mcp` |
+| OpenCode | Needs its client ID set, since it doesn't pick its metadata document by itself (see below) |
+
+OpenCode (`opencode.json`, then `opencode mcp auth container-manager`):
+
+```json
+{
+  "mcp": {
+    "container-manager": {
+      "type": "remote",
+      "url": "{{ manager_url }}/mcp",
+      "oauth": { "clientId": "https://opencode.ai/oauth/opencode/client.json" }
+    }
+  }
+}
+```
+
 The manager is its own OAuth 2.1 authorization server:
 
 | | |
