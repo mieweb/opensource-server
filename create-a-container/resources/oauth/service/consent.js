@@ -29,7 +29,6 @@ async function describeClient(provider, clientId) {
   return {
     clientId,
     clientName: client?.clientName || 'Unnamed application',
-    identifiedBy: new URL(clientId).host,
     redirectUris: client?.redirectUris || [],
   };
 }

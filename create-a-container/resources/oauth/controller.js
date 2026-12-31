@@ -152,8 +152,7 @@ function createController(getProvider) {
 
     return sendPage(res, 200, 'consent', {
       title: 'Authorize application',
-      user: req.session.user,
-      origin: requestOrigin(req),
+      host: new URL(requestOrigin(req)).host,
       client: await svc.describeClient(p, d.params.client_id),
       scopes: svc.describeScopes(d.params.scope),
       redirect: svc.describeRedirect(d.params.redirect_uri),

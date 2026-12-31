@@ -1,6 +1,5 @@
-<h1>Authorize <%= client.clientName %></h1>
-<p class="note">Identified by <code><%= client.identifiedBy %></code>, the site that published this app's details.</p>
-<p><strong><%= client.clientName %></strong> is requesting access to your account (<strong><%= user %></strong>) on <code><%= origin %></code>:</p>
+<h1 class="request"><strong><%= client.clientName %></strong> wants access to your account on <strong><%= host %></strong></h1>
+<p class="client-id"><%= client.clientId %></p>
 <ul class="scopes">
 <% for (const s of scopes) { %>
   <li><strong><%= s.name %></strong>: <%= s.description %></li>

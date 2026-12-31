@@ -175,9 +175,8 @@ describe('OAuth authorization server', () => {
       const grantsBefore = await OAuthPayload.count({ where: { model: 'Grant' } });
       const page = await startAuthorization(agent, base, client, { challenge });
       expect(page.status).toBe(200);
-      expect(page.text).toContain('Authorize Test MCP Client');
-      expect(page.text).toContain('Identified by <code>app.example.com</code>');
-      expect(page.text).toContain(`requesting access to your account (<strong>alice</strong>) on <code>${base}</code>`);
+      expect(page.text).toContain(`<h1 class="request"><strong>Test MCP Client</strong> wants access to your account on <strong>${new URL(base).host}</strong></h1>`);
+      expect(page.text).toContain(`<p class="client-id">${client.client_id}</p>`);
       expect(page.text).toMatch(/<li><strong>Full access<\/strong>: Everything you can do on this manager/);
       // A loopback redirect is labeled as one (MCP: warn about localhost redirect URIs).
       expect(page.text).toContain('Approving redirects to <code>http://127.0.0.1:33418</code>, an app on this computer.');
@@ -261,7 +260,7 @@ describe('OAuth authorization server', () => {
       expect(twice.status).toBe(303);
       const page = await follow(agent, base, twice);
       expect(page.status).toBe(200);
-      expect(page.text).toContain('Authorize Test MCP Client');
+      expect(page.text).toContain('<h1 class="request"><strong>Test MCP Client</strong> wants access to your account');
     });
 
     test('no session: 401 page', async () => {
@@ -311,7 +310,7 @@ describe('OAuth authorization server', () => {
 
       const { verifier, challenge } = pkcePair();
       const page = await startAuthorization(agent, base, client, { challenge });
-      expect(page.text).toContain('your account (<strong>bob</strong>)');
+      expect(page.status).toBe(200);
       const loc = await decide(agent, base, page);
       const tok = await exchangeCode(base, client, { code: loc.searchParams.get('code'), verifier });
       const grant = await OAuthPayload.findOne({ where: { model: 'AccessToken', accountId: 'bob' } });

@@ -59,13 +59,13 @@ describe('Client ID Metadata Document clients', () => {
 
   const client = { client_id: CLIENT_ID };
 
-  test('consent shows the document host; approve -> token; display info kept on the grant', async () => {
+  test('consent shows the client ID (the document URL); approve -> token; display info kept on the grant', async () => {
     served = doc();
     const agent = await loggedInAgent(base, 'alice');
     const page = await startAuthorization(agent, base, client, { challenge: pkcePair().challenge });
     expect(page.status).toBe(200);
-    expect(page.text).toContain('Example MCP Client');
-    expect(page.text).toContain('Identified by <code>app.example.com</code>');
+    expect(page.text).toContain(`<h1 class="request"><strong>Example MCP Client</strong> wants access to your account on <strong>${new URL(base).host}</strong></h1>`);
+    expect(page.text).toContain(`<p class="client-id">${CLIENT_ID}</p>`);
 
     const { code, verifier } = await authorize(agent, base, client);
     const res = await exchangeCode(base, client, { code, verifier });
@@ -73,7 +73,7 @@ describe('Client ID Metadata Document clients', () => {
     expect(res.body.refresh_token).toEqual(expect.any(String));
 
     const grant = await OAuthPayload.findOne({ where: { model: 'Grant', clientId: CLIENT_ID } });
-    expect(grant.meta).toMatchObject({ clientName: 'Example MCP Client', identifiedBy: 'app.example.com' });
+    expect(grant.meta).toMatchObject({ clientName: 'Example MCP Client', clientId: CLIENT_ID });
   });
 
   test('client_id mismatch in the document -> error page, no redirect', async () => {
