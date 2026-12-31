@@ -16,11 +16,18 @@
 ### 🧹 Folder Philosophy
 - **Clear purpose**: Every folder should have a main thing that anchors its contents.
 - **No junk drawers**: Don’t leave loose files without context or explanation.
-- **Explain relationships**: If it’s not elegantly obvious how files fit together, add a README or note.
+- **Explain relationships**: If it’s not elegantly obvious how files fit together, add a short comment or note pointing to the docs (see Documentation Standards).
 - **Immediate clarity**: Opening a folder should make its organizing principle clear at a glance.
 
 ### ⚛️ React Components
 - **One component per file**: Every React component lives in its own file named after the component (e.g. `MultiSelect.tsx`). No inline helper components inside another component's file — extract them.
+
+### 🧬 Don't Mix MIME Types
+- **One content type per file**: A source file holds its own language only. Never embed another format in a string literal: no HTML pages or fragments, email bodies, CSS, shell scripts, or multi-line SQL, XML, YAML or JSON documents inside JavaScript, TypeScript or Python.
+- **Use a file of the right type**: Server-rendered pages and emails are template files (EJS in `create-a-container/views/`, rendered with `ejs.renderFile` as in `routers/unsubscribe.js`); scripts, stylesheets, queries and config documents get their own `.sh`, `.css`, `.sql`, `.yaml` files, loaded or rendered at runtime.
+- **Logic stays in code, markup stays in templates**: Code picks the template and passes plain data; the template decides wording and markup. Don't assemble markup with string concatenation or template literals, and don't pass pre-rendered HTML into a template.
+- **Allowed inline**: single values such as a header value, a log message, an error message, a URL, or a one-line query built by a query builder.
+- **Existing violations**: Don't copy them. Converting one is welcome but not required when you're working nearby.
 
 ### 🔄 Refactoring Guidelines
 - **Continuous improvement**: Refactor as you work, not as a separate task
@@ -80,6 +87,7 @@
 - Include styling with `classDef` for better visual hierarchy
 
 ### Documentation Standards
+- **Docs live in `mie-opensource-landing/docs`**, published at os.mieweb.org: design notes, references and guides, including contributor docs (`docs/developers/`, listed in `zensical.toml`). Don't put them in READMEs beside the code; code comments link to the page instead.
 - Keep documentation DRY — reference other docs instead of duplicating content
 - Use clear cross-references between related documentation files
 - Update the main architecture document when workflow structure changes
@@ -106,6 +114,7 @@
 - [ ] **KISS**: Simplest solution that works?
 - [ ] **Naming**: Self-documenting function/variable names?
 - [ ] **Size**: Functions small and focused?
+- [ ] **MIME types**: No HTML, CSS, scripts or other documents embedded in code strings?
 - [ ] **Dead Code**: Removed or archived appropriately?
 - [ ] **Accessibility**: ARIA labels and semantic HTML implemented?
 - [ ] **I18N**: User-facing text externalized for translation?
