@@ -12,7 +12,7 @@ const { REMOTE, PASSWORD, loggedInAgent, csrfFrom } = require('../../../tests/he
 const {
   REDIRECT_URI,
   pkcePair,
-  registerClient,
+  metadataClient,
   authorizeUrl,
   follow,
   startAuthorization,
@@ -53,7 +53,6 @@ describe('OAuth authorization server', () => {
         issuer: PUBLIC_ORIGIN,
         authorization_endpoint: `${PUBLIC_ORIGIN}/oauth/authorize`,
         token_endpoint: `${PUBLIC_ORIGIN}/oauth/token`,
-        registration_endpoint: `${PUBLIC_ORIGIN}/oauth/register`,
         revocation_endpoint: `${PUBLIC_ORIGIN}/oauth/revoke`,
         response_types_supported: ['code'],
         code_challenge_methods_supported: ['S256'],
@@ -62,6 +61,7 @@ describe('OAuth authorization server', () => {
       });
       expect(res.body.grant_types_supported).toEqual(expect.arrayContaining(['authorization_code', 'refresh_token']));
       expect(res.body.grant_types_supported).not.toContain('implicit');
+      expect(res.body.token_endpoint_auth_methods_supported).toEqual(['none']);
       // Only full_access: openid isn't advertised until OpenID Connect is implemented.
       expect(res.body.scopes_supported).toEqual(['full_access']);
     });
@@ -84,61 +84,21 @@ describe('OAuth authorization server', () => {
     });
   });
 
-  describe('POST /oauth/register', () => {
-    test('registers a VS Code-style public client (no application_type, custom scheme) without session or CSRF', async () => {
-      const res = await request(base)
-        .post('/oauth/register')
-        .set(...REMOTE)
-        .send({
-          client_name: 'VS Code',
-          redirect_uris: ['http://127.0.0.1/', 'vscode://vscode.github-authentication/did-authenticate', 'https://vscode.dev/redirect'],
-          token_endpoint_auth_method: 'none',
-          grant_types: ['authorization_code', 'refresh_token'],
-          unknown_field: 'ignored',
-        });
-      expect(res.status).toBe(201);
-      expect(res.body.client_id).toMatch(/^mcp_/);
-      expect(res.body.client_secret).toBeUndefined();
-      expect(res.body.client_name).toBe('VS Code');
-    });
-
-    test('confidential clients (default auth method) get a secret once; stored hashed', async () => {
-      const res = await request(base)
-        .post('/oauth/register')
-        .set(...REMOTE)
-        .send({ redirect_uris: ['https://chat.example.com/cb'] });
-      expect(res.status).toBe(201);
-      expect(res.body.token_endpoint_auth_method).toBe('client_secret_basic');
-      expect(res.body.client_secret).toEqual(expect.any(String));
-      const row = await OAuthPayload.findOne({ where: { model: 'Client', id: res.body.client_id } });
-      expect(row.payload.client_secret).toMatch(/^sha256:[0-9a-f]{64}$/);
-      expect(JSON.stringify(row.payload)).not.toContain(res.body.client_secret);
-    });
-
-    test.each([
-      ['http://evil.example.com/cb'],
-      ['javascript:alert(1)'],
-      ['https://ok.example.com/cb#frag'],
-      ['relative/path'],
-    ])('rejects redirect_uri %s', async (uri) => {
-      const res = await request(base).post('/oauth/register').set(...REMOTE).send({ redirect_uris: [uri] });
-      expect(res.status).toBe(400);
-      expect(res.body.error).toBe('invalid_redirect_uri');
-    });
-
-    test('rejects missing redirect_uris and unsupported grants/response types', async () => {
-      const post = (body) => request(base).post('/oauth/register').set(...REMOTE).send(body);
-      expect((await post({ client_name: 'x' })).body.error).toBe('invalid_client_metadata');
-      expect((await post({ redirect_uris: [REDIRECT_URI], grant_types: ['implicit'] })).body.error).toBe('invalid_client_metadata');
-      expect((await post({ redirect_uris: [REDIRECT_URI], grant_types: ['client_credentials'] })).body.error).toBe('invalid_client_metadata');
-      expect((await post({ redirect_uris: [REDIRECT_URI], response_types: ['token'] })).body.error).toBe('invalid_client_metadata');
+  describe('no dynamic client registration', () => {
+    test('POST /oauth/register does not exist and is not advertised', async () => {
+      const res = await request(base).post('/oauth/register').set(...REMOTE)
+        .send({ client_name: 'x', redirect_uris: [REDIRECT_URI] });
+      expect(res.status).toBe(404);
+      const meta = await request(base).get('/.well-known/oauth-authorization-server');
+      expect(meta.body.registration_endpoint).toBeUndefined();
+      expect(meta.body.client_id_metadata_document_supported).toBe(true);
     });
   });
 
   describe('GET /oauth/authorize', () => {
     let client;
     beforeAll(async () => {
-      client = await registerClient(base);
+      client = await metadataClient();
     });
 
     test('unknown client_id renders an error page and never redirects to the client', async () => {
@@ -209,20 +169,33 @@ describe('OAuth authorization server', () => {
       }
     });
 
-    test('with a session, shows a consent page naming the client and redirect host; mints nothing', async () => {
+    test('with a session, shows a consent page naming the client, the access and the redirect host; mints nothing', async () => {
       const agent = await loggedInAgent(base, 'alice');
       const { challenge } = pkcePair();
       const grantsBefore = await OAuthPayload.count({ where: { model: 'Grant' } });
       const page = await startAuthorization(agent, base, client, { challenge });
       expect(page.status).toBe(200);
       expect(page.text).toContain('Authorize Test MCP Client');
-      expect(page.text).toContain('http://127.0.0.1:33418');
-      expect(page.text).toContain('not verified');
+      expect(page.text).toContain('Identified by <code>app.example.com</code>');
+      expect(page.text).toContain(`requesting access to your account (<strong>alice</strong>) on <code>${base}</code>`);
+      expect(page.text).toMatch(/<li><strong>Full access<\/strong>: Everything you can do on this manager/);
+      // A loopback redirect: any program on the user's computer can listen there.
+      expect(page.text).toContain('a program on this computer (<code>http://127.0.0.1:33418</code>)');
+      expect(page.text).toContain('class="warning"');
       expect(csrfFrom(page.text)).toBeTruthy();
       const formAction = page.headers['content-security-policy'].split(';').map((d) => d.trim())
         .find((d) => d.startsWith('form-action'));
       expect(formAction).toBe("form-action 'self' http://127.0.0.1:33418");
       expect(await OAuthPayload.count({ where: { model: 'Grant' } })).toBe(grantsBefore);
+    });
+
+    test('an https redirect gets no loopback warning', async () => {
+      const web = await metadataClient({ redirect_uris: ['https://chat.example.com/callback'] });
+      const agent = await loggedInAgent(base, 'alice');
+      const page = await startAuthorization(agent, base, web, { challenge: pkcePair().challenge, redirectUri: 'https://chat.example.com/callback' });
+      expect(page.status).toBe(200);
+      expect(page.text).toContain("you'll be sent back to <code>https://chat.example.com</code>");
+      expect(page.text).not.toContain('class="warning"');
     });
 
     test('a loopback redirect_uri may use any port', async () => {
@@ -236,7 +209,7 @@ describe('OAuth authorization server', () => {
   describe('consent POST', () => {
     let client;
     beforeAll(async () => {
-      client = await registerClient(base);
+      client = await metadataClient();
     });
 
     async function consentPage(agent) {
@@ -301,7 +274,7 @@ describe('OAuth authorization server', () => {
 
   describe('sessions', () => {
     test('authorize -> login -> back -> approve -> token, starting without a session', async () => {
-      const client = await registerClient(base);
+      const client = await metadataClient();
       const { verifier, challenge } = pkcePair();
       const agent = request.agent(base);
 
@@ -325,7 +298,7 @@ describe('OAuth authorization server', () => {
 
     test('a different manager user in the same browser gets their own consent and token', async () => {
       await createUser({ uid: 'bob' });
-      const client = await registerClient(base);
+      const client = await metadataClient();
       const agent = await loggedInAgent(base, 'alice');
       await obtainTokens(base, agent, client);
 
@@ -339,7 +312,7 @@ describe('OAuth authorization server', () => {
 
       const { verifier, challenge } = pkcePair();
       const page = await startAuthorization(agent, base, client, { challenge });
-      expect(page.text).toContain('Signed in as <strong>bob</strong>');
+      expect(page.text).toContain('your account (<strong>bob</strong>)');
       const loc = await decide(agent, base, page);
       const tok = await exchangeCode(base, client, { code: loc.searchParams.get('code'), verifier });
       const grant = await OAuthPayload.findOne({ where: { model: 'AccessToken', accountId: 'bob' } });
@@ -352,7 +325,7 @@ describe('OAuth authorization server', () => {
     let client;
     let agent;
     beforeAll(async () => {
-      client = await registerClient(base);
+      client = await metadataClient();
       agent = await loggedInAgent(base, 'alice');
     });
 
@@ -435,7 +408,7 @@ describe('OAuth authorization server', () => {
     });
 
     test("a code can't be redeemed by another client", async () => {
-      const other = await registerClient(base);
+      const other = await metadataClient();
       const { code, verifier } = await authorize(agent, base, client);
       const res = await exchangeCode(base, other, { code, verifier });
       expect(res.body.error).toBe('invalid_grant');
@@ -466,35 +439,13 @@ describe('OAuth authorization server', () => {
       expect(after.body.error).toBe('invalid_grant');
     });
 
-    test('confidential clients must send their secret (Basic or form body)', async () => {
-      const conf = await registerClient(base, { token_endpoint_auth_method: 'client_secret_basic' });
-
-      const noSecret = await authorize(agent, base, conf);
-      const res1 = await exchangeCode(base, conf, { code: noSecret.code, verifier: noSecret.verifier });
-      expect(res1.status).toBe(401);
-      expect(res1.body.error).toBe('invalid_client');
-
-      const viaBasic = await authorize(agent, base, conf);
-      const basic = Buffer.from(`${encodeURIComponent(conf.client_id)}:${encodeURIComponent(conf.client_secret)}`).toString('base64');
-      const res2 = await request(base).post('/oauth/token').set(...REMOTE).set('Authorization', `Basic ${basic}`)
-        .type('form').send({ grant_type: 'authorization_code', code: viaBasic.code, code_verifier: viaBasic.verifier, redirect_uri: REDIRECT_URI });
-      expect(res2.status).toBe(200);
-
-      const viaBody = await authorize(agent, base, conf);
-      const res3 = await exchangeCode(base, conf, { code: viaBody.code, verifier: viaBody.verifier, extra: { client_secret: conf.client_secret } });
-      expect(res3.status).toBe(200);
-
-      const wrong = await authorize(agent, base, conf);
-      const res4 = await exchangeCode(base, conf, { code: wrong.code, verifier: wrong.verifier, extra: { client_secret: 'nope' } });
-      expect(res4.status).toBe(401);
-    });
   });
 
   describe('POST /oauth/revoke', () => {
     let client;
     let agent;
     beforeAll(async () => {
-      client = await registerClient(base);
+      client = await metadataClient();
       agent = await loggedInAgent(base, 'alice');
     });
 

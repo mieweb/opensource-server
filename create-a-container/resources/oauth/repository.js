@@ -53,30 +53,23 @@ function destroyExpired(now) {
   return OAuthPayload.destroy({ where: { expiresAt: { [Op.lt]: now } } });
 }
 
-/** Grants with no live token left (nothing can use or refresh them). */
+/**
+ * Grants nothing can use anymore: no live token, and no approved
+ * authorization code still waiting to be redeemed (the sweep runs on token
+ * requests, so it must not delete the grant of the code being exchanged).
+ */
 async function destroyDeadGrants() {
   const grants = await OAuthPayload.findAll({ where: { model: 'Grant' }, attributes: ['id'] });
   const live = new Set((await OAuthPayload.findAll({
-    where: { model: { [Op.in]: ['AccessToken', 'RefreshToken'] }, grantId: { [Op.ne]: null } },
+    where: {
+      model: { [Op.in]: ['AccessToken', 'RefreshToken', 'AuthorizationCode'] },
+      grantId: { [Op.ne]: null },
+    },
     attributes: ['grantId'],
   })).map((t) => t.grantId));
   const dead = grants.map((g) => g.id).filter((id) => !live.has(id));
   if (dead.length) await OAuthPayload.destroy({ where: { model: 'Grant', id: dead } });
   return dead.length;
-}
-
-/** Dynamically registered clients created before `cutoff` that no grant refers to. */
-async function destroyUnusedDynamicClients(cutoff) {
-  const clients = await OAuthPayload.findAll({
-    where: { model: 'Client', accountId: null, createdAt: { [Op.lt]: cutoff } },
-    attributes: ['id'],
-  });
-  const used = new Set((await OAuthPayload.findAll({
-    where: { model: 'Grant' }, attributes: ['clientId'],
-  })).map((g) => g.clientId));
-  const unused = clients.map((c) => c.id).filter((id) => !used.has(id));
-  if (unused.length) await OAuthPayload.destroy({ where: { model: 'Client', id: unused } });
-  return unused.length;
 }
 
 module.exports = {
@@ -90,5 +83,4 @@ module.exports = {
   touch,
   destroyExpired,
   destroyDeadGrants,
-  destroyUnusedDynamicClients,
 };

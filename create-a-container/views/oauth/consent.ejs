@@ -1,14 +1,18 @@
 <h1>Authorize <%= client.clientName %></h1>
-<p>Signed in as <strong><%= user %></strong>.</p>
-<p><strong><%= client.clientName %></strong> is asking to act as you on this manager,
-with the same access you have (containers, sites, API).</p>
-<% if (client.registrationType === 'metadata_document') { %>
-<p class="note">Identified by <code><%= new URL(client.clientId).host %></code>.</p>
-<% } else { %>
-<p class="note">The application named itself; this name is not verified.</p>
+<p class="note">Identified by <code><%= client.identifiedBy %></code>, the site that published this app's details.</p>
+<p><strong><%= client.clientName %></strong> is requesting access to your account (<strong><%= user %></strong>) on <code><%= origin %></code>:</p>
+<ul class="scopes">
+<% for (const s of scopes) { %>
+  <li><strong><%= s.name %></strong>: <%= s.description %></li>
 <% } %>
-<p>After you approve, you'll be sent back to <code><%= redirect %></code>.</p>
-<p>Only continue if you just tried to connect this application. You can revoke access later.</p>
+</ul>
+<% if (redirect.loopback) { %>
+<p class="warning" role="note">After you approve, you'll be sent back to a program on this computer (<code><%= redirect.display %></code>). Any program on your computer can listen there, so this can't confirm which app is asking: only continue if you just started this sign-in yourself.</p>
+<% } else { %>
+<p>After you approve, you'll be sent back to <code><%= redirect.display %></code>.</p>
+<p>Only continue if you just tried to connect this application.</p>
+<% } %>
+<p>You can revoke access later.</p>
 <form method="post" action="/oauth/interaction/<%= uid %>">
   <input type="hidden" name="_csrf" value="<%= csrfToken %>">
   <div class="actions">

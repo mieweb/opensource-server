@@ -1,4 +1,4 @@
-const { redirectUriProblem, isManagerResource, checkRegistration, scopeOrDefault, unsupportedScopeProblem } = require('../service/policy');
+const { redirectUriProblem, isManagerResource, isLoopbackRedirect, scopeOrDefault, unsupportedScopeProblem } = require('../service/policy');
 
 describe('redirectUriProblem', () => {
   test.each([
@@ -42,23 +42,16 @@ describe('isManagerResource', () => {
   });
 });
 
-describe('checkRegistration', () => {
-  const ok = { redirect_uris: ['http://127.0.0.1/cb'] };
-
-  test('accepts interactive public and confidential clients', () => {
-    expect(() => checkRegistration(ok)).not.toThrow();
-    expect(() => checkRegistration({ ...ok, grant_types: ['authorization_code', 'refresh_token'], token_endpoint_auth_method: 'client_secret_post' })).not.toThrow();
-  });
-
+describe('isLoopbackRedirect', () => {
   test.each([
-    [{ redirect_uris: [] }, 'invalid_redirect_uri'],
-    [{ redirect_uris: ['http://evil.example/cb'] }, 'invalid_redirect_uri'],
-    [{ ...ok, grant_types: ['client_credentials'] }, 'invalid_client_metadata'],
-    [{ ...ok, grant_types: ['implicit'] }, 'invalid_client_metadata'],
-    [{ ...ok, response_types: ['token'] }, 'invalid_client_metadata'],
-    [{ ...ok, token_endpoint_auth_method: 'private_key_jwt' }, 'invalid_client_metadata'],
-  ])('rejects %j with %s', (meta, code) => {
-    expect(() => checkRegistration(meta)).toThrow(expect.objectContaining({ code }));
+    ['http://127.0.0.1:33418/callback', true],
+    ['http://localhost/cb', true],
+    ['http://[::1]:8080/cb', true],
+    ['https://chat.example.com/cb', false],
+    ['vscode://vscode.github-authentication/did-authenticate', false],
+    ['not a url', false],
+  ])('%s -> %s', (uri, expected) => {
+    expect(isLoopbackRedirect(uri)).toBe(expected);
   });
 });
 

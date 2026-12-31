@@ -1,11 +1,9 @@
 /**
  * HTTP glue around oidc-provider. The provider answers the protocol endpoints
- * itself (/oauth/authorize, /token, /register, /revoke, discovery); this
- * controller adds what's specific to the manager:
+ * itself (/oauth/authorize, /token, /revoke, discovery, metadata documents);
+ * this controller adds what's specific to the manager:
  *
- *   - registration policy before the provider sees /oauth/register;
  *   - a missing scope defaulted, and scopes we don't grant refused (policy.js);
- *   - hashed client secrets at /oauth/token and /oauth/revoke;
  *   - the interaction (sign-in check + consent page) at /oauth/interaction,
  *     which ties the provider to the manager's own session;
  *   - discovery at the origin root, where MCP clients look for it;
@@ -15,7 +13,6 @@
  */
 
 const svc = require('./service');
-const { registerClient, parseOAuth } = require('./validator');
 const { asyncHandler, generateCsrfToken } = require('../../middlewares/api');
 const { requestOrigin } = require('../../utils/request-origin');
 const { sendPage } = require('./views');
@@ -84,27 +81,12 @@ function createController(getProvider) {
     return provider(req, res);
   }
 
-  // --- registration / token / revocation ---------------------------------------------------
-  function checkRegistration(req, res, next) {
-    try {
-      svc.policy.checkRegistration(parseOAuth(registerClient, req.body, 'invalid_client_metadata'));
-    } catch (err) {
-      return next(err);
-    }
+  // --- token -------------------------------------------------------------------------------
+  /** Housekeeping rides on token requests (service/sweep.js). */
+  function sweepSometimes(req, res, next) {
     svc.maybeSweep();
     return next();
   }
-
-  const hashClientSecret = asyncHandler(async (req, res, next) => {
-    const { authorization, body } = await svc.normalizeClientAuth({
-      authorization: req.headers.authorization,
-      body: req.body || {},
-    });
-    if (authorization) req.headers.authorization = authorization;
-    else delete req.headers.authorization;
-    req.body = body;
-    return next();
-  });
 
   /**
    * /oauth/authorize: a request without `scope` gets the default
@@ -171,8 +153,10 @@ function createController(getProvider) {
     return sendPage(res, 200, 'consent', {
       title: 'Authorize application',
       user: req.session.user,
+      origin: requestOrigin(req),
       client: await svc.describeClient(p, d.params.client_id),
-      redirect: svc.redirectDisplay(d.params.redirect_uri),
+      scopes: svc.describeScopes(d.params.scope),
+      redirect: svc.describeRedirect(d.params.redirect_uri),
       uid: d.uid,
       csrfToken: generateCsrfToken(req),
     }, formActionSource(d.params.redirect_uri));
@@ -222,8 +206,7 @@ function createController(getProvider) {
     provider,
     protectedResource,
     rootDiscovery,
-    checkRegistration,
-    hashClientSecret,
+    sweepSometimes,
     normalizeScope,
     interactionGet,
     interactionPost,

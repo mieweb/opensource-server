@@ -22,6 +22,7 @@ const {
   REFRESH_TOKEN_TTL_SEC,
   CODE_TTL_SEC,
   isManagerResource,
+  redirectUriProblem,
 } = require('./service/policy');
 
 const DAY = 24 * 60 * 60;
@@ -76,21 +77,23 @@ function baseConfiguration(origin, { cookieKeys }) {
     claims: { openid: ['sub'] },
     responseTypes: ['code'],
     pkce: { required: () => true },
+    // Metadata-document clients are public (PKCE, no secret). private_key_jwt
+    // (asymmetric keys in the document's jwks_uri) is a possible follow-up.
+    clientAuthMethods: ['none'],
     clientDefaults: {
       // MCP clients are mostly native apps (loopback or custom-scheme
-      // redirects) and rarely send application_type; the OIDC default
-      // ('web') would reject vscode:// and similar. resources/oauth's
-      // registration check still enforces our redirect URI policy.
+      // redirects) and their metadata documents rarely set
+      // application_type; the OIDC default ('web') would reject vscode://
+      // and similar. allowClient below still enforces our redirect policy.
       application_type: 'native',
       grant_types: ['authorization_code'],
       response_types: ['code'],
       scope: SCOPE,
-      token_endpoint_auth_method: 'client_secret_basic',
+      token_endpoint_auth_method: 'none',
     },
     routes: {
       authorization: '/authorize',
       token: '/token',
-      registration: '/register',
       revocation: '/revoke',
       jwks: '/jwks',
       end_session: '/session/end',
@@ -98,13 +101,16 @@ function baseConfiguration(origin, { cookieKeys }) {
     features: {
       devInteractions: { enabled: false },
       userinfo: { enabled: false },
-      registration: {
-        enabled: true,
-        idFactory: () => `mcp_${crypto.randomBytes(18).toString('base64url')}`,
-        secretFactory: () => crypto.randomBytes(32).toString('base64url'),
-      },
       revocation: { enabled: true },
-      clientIdMetadataDocument: { enabled: true, ack: 'draft-03' },
+      // The only way third-party clients identify themselves: no dynamic
+      // client registration, on purpose (resources/oauth/README.md). The
+      // provider's fetch refuses special-use addresses at connect time
+      // (SSRF); allowClient applies our redirect URI policy to the document.
+      clientIdMetadataDocument: {
+        enabled: true,
+        ack: 'draft-03',
+        allowClient: (ctx, client) => client.redirectUris.every((uri) => !redirectUriProblem(uri)),
+      },
       resourceIndicators: {
         enabled: true,
         // No `resource` sent: the manager origin, or what was granted.

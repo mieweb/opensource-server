@@ -1,12 +1,13 @@
 /**
- * Housekeeping for open registration: drop expired records (tokens, codes,
- * interactions), grants nothing can
- * use anymore, and dynamically registered clients that never got (or lost)
- * a grant. Runs opportunistically from /oauth/register, at most hourly.
+ * Housekeeping: drop expired records (tokens, codes, interactions) and grants
+ * nothing can use anymore. Runs opportunistically from /oauth/token, at most
+ * hourly.
+ *
+ * TODO: move this to a scheduled job once the manager has a scheduler; the
+ * /oauth/token trigger only runs while someone is using OAuth.
  */
 
 const repo = require('../repository');
-const { UNUSED_CLIENT_TTL_MS } = require('./policy');
 
 const INTERVAL_MS = 60 * 60 * 1000;
 let lastRun = 0;
@@ -14,8 +15,7 @@ let lastRun = 0;
 async function sweep(now = new Date()) {
   const expired = await repo.destroyExpired(now);
   const grants = await repo.destroyDeadGrants();
-  const clients = await repo.destroyUnusedDynamicClients(new Date(now.getTime() - UNUSED_CLIENT_TTL_MS));
-  return { expired, grants, clients };
+  return { expired, grants };
 }
 
 /** Fire-and-forget sweep, throttled. Never throws. */

@@ -6,13 +6,10 @@
  *     tokens) are keyed by SHA-256 of the token value, and the value inside
  *     the payload (`jti`) is replaced by the same hash, so the table never
  *     holds a usable token;
- *   - client secrets are replaced by `sha256:<hex>` before storage. The
- *     presented secret is hashed the same way before the provider compares
- *     it (normalizeClientAuth in controller.js).
  */
 
 const repo = require('./repository');
-const { sha256, hashSecret, isHashedSecret } = require('./service/hash');
+const { sha256 } = require('./service/hash');
 
 const HASHED_ID_MODELS = new Set([
   'AccessToken', 'RefreshToken', 'AuthorizationCode', 'ClientCredentials',
@@ -34,10 +31,6 @@ class SequelizeAdapter {
     if (HASHED_ID_MODELS.has(this.model) && payload.jti) {
       // The payload carries the token value as `jti`; keep only its hash.
       stored = { ...payload, jti: sha256(payload.jti) };
-    }
-    if (this.model === 'Client' && payload.client_secret && !isHashedSecret(payload.client_secret)) {
-      // Copy: the provider still sends the plaintext to the registering client.
-      stored = { ...payload, client_secret: hashSecret(payload.client_secret) };
     }
     await repo.upsertRecord(this.model, this.key(id), {
       payload: stored,

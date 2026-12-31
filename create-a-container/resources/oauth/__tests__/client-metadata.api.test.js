@@ -73,7 +73,7 @@ describe('Client ID Metadata Document clients', () => {
     expect(res.body.refresh_token).toEqual(expect.any(String));
 
     const grant = await OAuthPayload.findOne({ where: { model: 'Grant', clientId: CLIENT_ID } });
-    expect(grant.meta).toMatchObject({ clientName: 'Example MCP Client', registrationType: 'metadata_document' });
+    expect(grant.meta).toMatchObject({ clientName: 'Example MCP Client', identifiedBy: 'app.example.com' });
   });
 
   test('client_id mismatch in the document -> error page, no redirect', async () => {
@@ -81,6 +81,16 @@ describe('Client ID Metadata Document clients', () => {
     // A different URL so the provider's cache from the previous test doesn't apply.
     const other = { client_id: 'https://app.example.com/oauth/other.json' };
     const res = await request(base).get(authorizeUrl(other, { challenge: pkcePair().challenge })).set(...REMOTE);
+    expect(res.status).toBe(400);
+    expect(res.headers.location).toBeUndefined();
+  });
+
+  test.each([
+    ['a non-loopback http redirect', 'http://evil.example/cb'],
+    ['a javascript: redirect', 'javascript:alert(1)'],
+  ])('a document listing %s is refused (our redirect policy)', async (_label, uri) => {
+    served = doc({ client_id: `https://app.example.com/oauth/${encodeURIComponent(uri)}.json`, redirect_uris: [REDIRECT_URI, uri] });
+    const res = await request(base).get(authorizeUrl({ client_id: served.client_id }, { challenge: pkcePair().challenge })).set(...REMOTE);
     expect(res.status).toBe(400);
     expect(res.headers.location).toBeUndefined();
   });

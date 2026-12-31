@@ -1,7 +1,7 @@
 /**
- * OAuth flow helpers: register a client, run the authorization code + PKCE
- * flow with a supertest agent against a listening app (see listen.js), and
- * exchange the code for tokens.
+ * OAuth flow helpers: a Client ID Metadata Document client, the authorization
+ * code + PKCE flow with a supertest agent against a listening app (see
+ * listen.js), and exchanging the code for tokens.
  *
  * The provider answers /oauth/authorize with a chain of same-origin
  * redirects (interaction, resume) before the final redirect to the client;
@@ -12,6 +12,10 @@ const crypto = require('crypto');
 const request = require('supertest');
 const { REMOTE, csrfFrom } = require('./session');
 
+// Node's main realm, where oidc-provider runs and fetches metadata documents
+// (see tests/oidc-provider-native.js); a Jest require would give this realm's copy.
+const { mainGlobal } = process.getBuiltinModule('module').createRequire(__filename)('../main-realm.js');
+
 const REDIRECT_URI = 'http://127.0.0.1:33418/callback';
 
 function pkcePair() {
@@ -20,20 +24,44 @@ function pkcePair() {
   return { verifier, challenge };
 }
 
-/** POST /oauth/register; returns the response body. */
-async function registerClient(base, overrides = {}) {
-  const res = await request(base)
-    .post('/oauth/register')
-    .set(...REMOTE)
-    .send({
-      client_name: 'Test MCP Client',
-      redirect_uris: [REDIRECT_URI],
-      grant_types: ['authorization_code', 'refresh_token'],
-      token_endpoint_auth_method: 'none',
-      ...overrides,
-    });
-  if (res.status !== 201) throw new Error(`register failed: ${res.status} ${JSON.stringify(res.body)}`);
-  return res.body;
+/**
+ * Metadata documents served to the provider, by URL. One stub on the
+ * main-realm fetch for the whole process (every test file shares it).
+ */
+function servedDocuments() {
+  if (!mainGlobal.__testClientMetadata) {
+    const documents = new Map();
+    const realFetch = mainGlobal.fetch;
+    mainGlobal.fetch = async (url, options) => {
+      const doc = documents.get(String(url));
+      if (!doc) return realFetch(url, options);
+      return new mainGlobal.Response(JSON.stringify(doc), {
+        headers: { 'content-type': 'application/json', 'cache-control': 'max-age=0' },
+      });
+    };
+    mainGlobal.__testClientMetadata = documents;
+  }
+  return mainGlobal.__testClientMetadata;
+}
+
+/**
+ * A Client ID Metadata Document client (there is no dynamic registration):
+ * its document is served at a fresh https URL, which is the client_id.
+ * `overrides` change the document; returns it.
+ */
+async function metadataClient(overrides = {}) {
+  const clientId = `https://app.example.com/test-clients/${crypto.randomBytes(6).toString('hex')}.json`;
+  const doc = {
+    client_id: clientId,
+    client_name: 'Test MCP Client',
+    redirect_uris: [REDIRECT_URI],
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+    token_endpoint_auth_method: 'none',
+    ...overrides,
+  };
+  servedDocuments().set(doc.client_id, doc);
+  return doc;
 }
 
 function authorizeUrl(client, { challenge, state = 'st-123', redirectUri = REDIRECT_URI, extra = {} }) {
@@ -134,7 +162,7 @@ async function obtainTokens(base, agent, client) {
 module.exports = {
   REDIRECT_URI,
   pkcePair,
-  registerClient,
+  metadataClient,
   authorizeUrl,
   follow,
   startAuthorization,

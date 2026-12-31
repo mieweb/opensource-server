@@ -4,29 +4,32 @@
  */
 
 const repo = require('../repository');
-const { SCOPE } = require('./policy');
+const { SCOPE, SCOPE_DESCRIPTIONS, isLoopbackRedirect } = require('./policy');
 
-/** True for Client ID Metadata Document clients (client_id is an https URL). */
-function isMetadataDocumentClient(clientId) {
-  return typeof clientId === 'string' && clientId.startsWith('https://');
+/** Where the browser goes after consent: scheme + host, and whether it's this computer. */
+function describeRedirect(uri) {
+  const u = new URL(uri);
+  return { display: `${u.protocol}//${u.host}`, loopback: isLoopbackRedirect(uri) };
 }
 
-/** Scheme + host of a redirect target: what the user can judge on the consent page. */
-function redirectDisplay(uri) {
-  const u = new URL(uri);
-  return `${u.protocol}//${u.host}`;
+/** The scopes being requested, as the consent page lists them (unknown ones were refused earlier). */
+function describeScopes(scope) {
+  return String(scope ?? '').split(/\s+/).filter((s) => SCOPE_DESCRIPTIONS[s])
+    .map((s) => ({ scope: s, ...SCOPE_DESCRIPTIONS[s] }));
 }
 
 /**
  * Display info for a client, also stored with each grant so "Authorized apps"
- * can show metadata-document clients (which aren't persisted as clients).
+ * can show it. Every client reaching consent is a Client ID Metadata Document
+ * client (no dynamic registration): its client_id is an https URL, the host is
+ * what's verified, and it isn't persisted as a client.
  */
 async function describeClient(provider, clientId) {
   const client = await provider.Client.find(clientId);
   return {
     clientId,
     clientName: client?.clientName || 'Unnamed application',
-    registrationType: isMetadataDocumentClient(clientId) ? 'metadata_document' : 'dynamic',
+    identifiedBy: new URL(clientId).host,
     redirectUris: client?.redirectUris || [],
   };
 }
@@ -51,4 +54,4 @@ async function approve(provider, details, uid) {
   return grantId;
 }
 
-module.exports = { describeClient, approve, redirectDisplay, isMetadataDocumentClient };
+module.exports = { describeClient, describeRedirect, describeScopes, approve };

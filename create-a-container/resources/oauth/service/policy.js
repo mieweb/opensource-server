@@ -24,15 +24,17 @@ const SUPPORTED_SCOPES = [SCOPE];
  * requests itself).
  */
 const IGNORED_SCOPES = ['offline_access'];
+/** What the consent page lists for each scope (views/oauth/consent.ejs). */
+const SCOPE_DESCRIPTIONS = {
+  full_access: {
+    name: 'Full access',
+    description: 'Everything you can do on this manager: containers, sites and the API, including anything added later.',
+  },
+};
 
 const ACCESS_TOKEN_TTL_SEC = 60 * 60; // 1 h
 const REFRESH_TOKEN_TTL_SEC = 30 * 24 * 60 * 60; // 30 d, renewed on every rotation
 const CODE_TTL_SEC = 60;
-/** Dynamically registered clients that never got (or lost) a grant are removed after this. */
-const UNUSED_CLIENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-
-const AUTH_METHODS = ['none', 'client_secret_basic', 'client_secret_post'];
-const INTERACTIVE_GRANT_TYPES = ['authorization_code', 'refresh_token'];
 
 // Schemes that must never be a redirect target, whatever the client says.
 const FORBIDDEN_SCHEMES = new Set([
@@ -73,7 +75,8 @@ function isLoopbackHttp(u) {
 }
 
 /**
- * Redirect URI registration policy:
+ * Redirect URI policy for Client ID Metadata Documents (applied to every
+ * URI in a fetched document, provider.js allowClient):
  *   - https to any host;
  *   - http only to a loopback host (any port, RFC 8252 §7.3);
  *   - private-use custom schemes for native apps (vscode://, cursor://, ...).
@@ -115,33 +118,12 @@ function isManagerResource(resource, origin) {
   return !u.hash && u.origin.toLowerCase() === origin;
 }
 
-/**
- * Registration rules applied before oidc-provider sees the request (it would
- * accept more: http redirects to any host for web clients, the
- * client_credentials grant, other response types).
- *
- * @param {object} meta validated RFC 7591 metadata
- * @throws ApiError (invalid_redirect_uri / invalid_client_metadata)
- */
-function checkRegistration(meta) {
-  const uris = meta.redirect_uris;
-  if (!Array.isArray(uris) || uris.length === 0) {
-    throw oauthError('invalid_redirect_uri', 'redirect_uris must be a non-empty array');
-  }
-  if (uris.length > 20) throw oauthError('invalid_redirect_uri', 'too many redirect_uris');
-  for (const uri of uris) {
-    const problem = redirectUriProblem(uri);
-    if (problem) throw oauthError('invalid_redirect_uri', `redirect_uri ${JSON.stringify(String(uri).slice(0, 200))} ${problem}`);
-  }
-  const method = meta.token_endpoint_auth_method;
-  if (method !== undefined && !AUTH_METHODS.includes(method)) {
-    throw oauthError('invalid_client_metadata', `Unsupported token_endpoint_auth_method "${method}"`);
-  }
-  for (const g of meta.grant_types || []) {
-    if (!INTERACTIVE_GRANT_TYPES.includes(g)) throw oauthError('invalid_client_metadata', `Unsupported grant_type "${g}"`);
-  }
-  if ((meta.response_types || []).some((t) => t !== 'code')) {
-    throw oauthError('invalid_client_metadata', 'Only the "code" response_type is supported');
+/** A redirect to a program on the user's own computer (any program can listen there). */
+function isLoopbackRedirect(uri) {
+  try {
+    return isLoopbackHttp(new URL(uri));
+  } catch {
+    return false;
   }
 }
 
@@ -153,11 +135,9 @@ module.exports = {
   ACCESS_TOKEN_TTL_SEC,
   REFRESH_TOKEN_TTL_SEC,
   CODE_TTL_SEC,
-  UNUSED_CLIENT_TTL_MS,
-  AUTH_METHODS,
-  INTERACTIVE_GRANT_TYPES,
+  SCOPE_DESCRIPTIONS,
   oauthError,
   redirectUriProblem,
   isManagerResource,
-  checkRegistration,
+  isLoopbackRedirect,
 };

@@ -5,8 +5,9 @@
  *   wellKnownRouter    /.well-known/*  discovery, unauthenticated GETs
  *   providerRouter     /oauth/*        everything the provider answers. Called
  *                      by MCP clients with no session cookie and no Bearer
- *                      token, so mounted BEFORE session + csrfGuard, with its
- *                      own body parsers and rate limits
+ *                      token, so mounted BEFORE session + csrfGuard, with
+ *                      rate limits. There is no /oauth/register: no dynamic
+ *                      client registration, on purpose (README.md)
  *   interactionRouter  /oauth/interaction/:uid  sign-in check + consent page.
  *                      Needs the manager session; the consent POST stays
  *                      CSRF-protected, so mounted after both
@@ -40,10 +41,10 @@ function createOAuthRouters({ cookieKeys }) {
   const body = [express.urlencoded({ extended: false, limit: '16kb' }), express.json({ limit: '16kb' })];
   // Leave the browser interaction to interactionRouter (mounted later).
   providerRouter.use('/interaction', (req, res, next) => next('router'));
-  providerRouter.post('/register', limit(10 * MINUTE, 20), express.json({ limit: '16kb' }), ctrl.checkRegistration);
   providerRouter.get('/authorize', ctrl.normalizeScope);
   providerRouter.post('/authorize', ...body, ctrl.normalizeScope);
-  providerRouter.post(['/token', '/revoke'], tokenLimit, ...body, ctrl.hashClientSecret);
+  providerRouter.post(['/token', '/revoke'], tokenLimit);
+  providerRouter.post('/token', ctrl.sweepSometimes);
   providerRouter.use(ctrl.oauthErrorHandler);
   providerRouter.use(ctrl.provider);
 
